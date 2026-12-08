@@ -2,10 +2,17 @@
   <!--
     StatQueryView 单个数据集的查询视图（经营用地 / 用地配套项目共用一套）
     ===============================================================
-    版式（对齐高保真 `查询统计.html`）：
-      条件面板    横向排开的基础条件 + 清除 / 查询 / 导出
-      分析结果    指标格子（StatSummaryPanel）
-      结果表      自定义列 + 表格 + 分页（QueryResultPanel）
+    版式（对齐高保真 `查询统计.html` 的「条件 → 分析结果 → 明细」三段，
+    但改成左右下三块抽屉，见 QuerySplitLayout 与 query/index.vue）：
+      右抽屉      基础条件（两列）+ 清除 / 查询 / 导出
+      底抽屉      结果表（自定义列 + 表格 + 分页）+ 标题行的分析结果指标条
+      中间        留白给地图 —— 结果行点「定位」后要能看见地块高亮
+
+    ★ 条件字段为什么竖排（stacked + 单列）：
+      条件区从「整块内容区横排」搬进了 400px 的右抽屉，减掉面板内边距只剩
+      约 368px；横排的 104px 标签会把控件挤到 200px 出头，「配套项目名称」
+      这种长候选值根本读不全（数据管理右检索列踩过同一个坑，见
+      data/modules/LandSearchForm.vue 的 is-vertical）。
 
     ★ 为什么两个数据集共用一个组件、靠 `data-type` 分支：
       它们的骨架完全一样（条件 → 统计 → 明细 → 导出），差别只在「有哪些条件字段」
@@ -29,129 +36,142 @@
       createGeoLayer 在**共享地图**（window.viewer）上铺单块高亮 + 相机飞行。
       不新建 Cesium Viewer；切页签 / 销毁时 clearAll，不留残影给数据管理页。
   -->
-  <div class="stat-query">
-    <!-- ---------- 条件 ---------- -->
-    <screen-panel class="stat-query__condition" title="基础查询">
-      <div class="stat-query__grid">
-        <screen-field
-          v-for="field in conditionFields"
-          :key="field.key"
-          :label="field.label"
-          :label-width="field.labelWidth || 96"
-          :html-for="`sq-${dataType}-${field.key}`"
-        >
-          <screen-select
-            v-if="field.options"
-            :id="`sq-${dataType}-${field.key}`"
-            v-model="conditions[field.key]"
-            :options="field.options"
-            :placeholder="field.placeholder || '全部'"
-            :searchable="field.searchable !== false"
-            :filter-local="field.filterLocal !== false"
-            clearable
-            :aria-label="field.label"
-            @search="handleOptionSearch(field.key, $event)"
-          />
-          <screen-input
-            v-else
-            :id="`sq-${dataType}-${field.key}`"
-            v-model="conditions[field.key]"
-            :placeholder="field.placeholder || '输入后回车查询'"
-            clearable
-            @enter="handleSearch"
-          />
-        </screen-field>
-      </div>
-
-      <!--
-        「当前筛选」：常用条件 + 自定义条件合并后的**实际生效条件**。
-        ★ 为什么必须有这一行（清单 P2-01 第 4 条）：自定义条件收起后，
-          用户看到的只是几个下拉，真正在下发的 AND/OR 组合是隐藏的；
-          没有这行就是「看似全量、实际仍过滤」。
-      -->
-      <div class="stat-query__filters">
-        <span class="stat-query__filters-label">当前筛选</span>
-        <span class="stat-query__filters-text">{{ filterSummary }}</span>
-        <button
-          v-if="hasFilters"
-          type="button"
-          class="stat-query__filters-clear"
-          @click="handleReset"
-        >
-          全部清除
-        </button>
-      </div>
-
-      <!--
-        自定义条件（清单 P2-11 第 2 条）：与「查询导出」页签同一个构造器。
-        ★ 用 v-show 不用 v-if：构造器里的 validate() 要按 ref 调用，
-          收起后再点「查询」就取不到校验结果了（等于没有校验）。
-      -->
-      <div v-show="conditionEditorOpen" class="stat-query__custom">
-        <query-condition-builder
-          ref="builder"
-          :columns="columns"
-          :options="options"
-          :value="customConditions"
-          @input="customConditions = $event"
-          @search="handleSearch"
-        />
-      </div>
-
-      <template #footer>
-        <div class="stat-query__actions">
-          <screen-button size="sm" icon="close" @click="handleReset">清除</screen-button>
-          <screen-button size="sm" type="primary" icon="search" :loading="loading" @click="handleSearch">
-            查询
-          </screen-button>
-          <screen-button size="sm" icon="download" :disabled="!pagination.total" @click="handleExport">
-            导出 Excel
-          </screen-button>
-          <screen-button
-            size="sm"
-            :icon="conditionEditorOpen ? 'chevron-up' : 'plus'"
-            @click="conditionEditorOpen = !conditionEditorOpen"
+  <query-split-layout class="stat-query" :dock-title="dockTitle">
+    <template #condition>
+      <!-- ---------- 检索条件（右抽屉上半段） ---------- -->
+      <screen-panel class="stat-query__condition" title="基础查询" scrollable>
+        <div class="stat-query__grid">
+          <screen-field
+            v-for="field in conditionFields"
+            :key="field.key"
+            :label="field.label"
+            stacked
+            :html-for="`sq-${dataType}-${field.key}`"
           >
-            自定义条件{{ customCount ? `（${customCount}）` : '' }}
-          </screen-button>
-          <span class="stat-query__tip">
-            导出的 Excel 含两个页签：当前筛选结果（按自定义列）+ 分析结果
-          </span>
+            <screen-select
+              v-if="field.options"
+              :id="`sq-${dataType}-${field.key}`"
+              v-model="conditions[field.key]"
+              :options="field.options"
+              :placeholder="field.placeholder || '全部'"
+              :searchable="field.searchable !== false"
+              :filter-local="field.filterLocal !== false"
+              clearable
+              :aria-label="field.label"
+              @search="handleOptionSearch(field.key, $event)"
+            />
+            <screen-input
+              v-else
+              :id="`sq-${dataType}-${field.key}`"
+              v-model="conditions[field.key]"
+              :placeholder="field.placeholder || '输入后回车查询'"
+              clearable
+              @enter="handleSearch"
+            />
+          </screen-field>
         </div>
-      </template>
-    </screen-panel>
 
-    <!-- ---------- 分析结果 ---------- -->
-    <stat-summary-panel
-      class="stat-query__summary"
-      :metrics="metrics"
-      :summary="summary"
-      :loading="loading"
-    />
+        <!--
+          「当前筛选」：常用条件 + 自定义条件合并后的**实际生效条件**。
+          ★ 为什么必须有这一行（清单 P2-01 第 4 条）：自定义条件收起后，
+            用户看到的只是几个下拉，真正在下发的 AND/OR 组合是隐藏的；
+            没有这行就是「看似全量、实际仍过滤」。
+        -->
+        <div class="stat-query__filters">
+          <span class="stat-query__filters-label">当前筛选</span>
+          <span class="stat-query__filters-text" :title="filterSummary">{{ filterSummary }}</span>
+          <button
+            v-if="hasFilters"
+            type="button"
+            class="stat-query__filters-clear"
+            @click="handleReset"
+          >
+            全部清除
+          </button>
+        </div>
 
-    <!-- ---------- 结果表 ---------- -->
-    <query-result-panel
-      class="stat-query__result"
-      :title="dataType === 'facility' ? '配套查询结果' : '查询结果'"
-      :columns="columns"
-      :selected-keys="selectedKeys"
-      :rows="rows"
-      :total="pagination.total"
-      :loading="loading"
-      :page-no="pagination.current"
-      :page-size="pagination.pageSize"
-      :page-size-options="pageSizeOptions"
-      :link-keys="linkKeys"
-      show-locate
-      :locating-id="locatingId"
-      @toggle-column="handleToggleColumn"
-      @reset-columns="handleResetColumns"
-      @page-change="handlePageChange"
-      @refresh="loadAll"
-      @export="handleExport"
-      @open-detail="handleOpenDetail"
-      @locate="handleLocate"
-    />
+        <!--
+          自定义条件（清单 P2-11 第 2 条）：与「查询导出」页签同一个构造器。
+          ★ 用 v-show 不用 v-if：构造器里的 validate() 要按 ref 调用，
+            收起后再点「查询」就取不到校验结果了（等于没有校验）。
+        -->
+        <div v-show="conditionEditorOpen" class="stat-query__custom">
+          <query-condition-builder
+            ref="builder"
+            :columns="columns"
+            :options="options"
+            :value="customConditions"
+            @input="customConditions = $event"
+            @search="handleSearch"
+          />
+        </div>
+
+        <template #footer>
+          <div class="stat-query__actions">
+            <screen-button size="sm" icon="search" type="primary" :loading="loading" @click="handleSearch">
+              查询
+            </screen-button>
+            <screen-button size="sm" icon="close" @click="handleReset">清除</screen-button>
+            <screen-button
+              size="sm"
+              icon="download"
+              :disabled="!pagination.total"
+              title="导出的 Excel 含两个页签：当前筛选结果（按自定义列）+ 分析结果"
+              @click="handleExport"
+            >
+              导出 Excel
+            </screen-button>
+            <screen-button
+              size="sm"
+              :icon="conditionEditorOpen ? 'chevron-up' : 'plus'"
+              @click="conditionEditorOpen = !conditionEditorOpen"
+            >
+              自定义条件{{ customCount ? `（${customCount}）` : '' }}
+            </screen-button>
+          </div>
+        </template>
+      </screen-panel>
+    </template>
+
+    <!-- ---------- 分析结果（底抽屉标题行） ---------- -->
+    <template #dock-extra>
+      <stat-metric-strip
+        :metrics="metrics"
+        :summary="summary"
+        :loading="loading"
+        :aria-label="dataType === 'facility' ? '配套查询分析结果' : '经营性用地查询分析结果'"
+      />
+    </template>
+
+    <!-- ---------- 结果表（底抽屉） ---------- -->
+    <template #result>
+      <!--
+        ★ 不传 title：底抽屉自己的标题栏已经写着「查询结果」，
+          面板再写一遍就是同一行字连出两次（2026-12-01 用户反馈）。
+      -->
+      <query-result-panel
+        class="stat-query__result"
+        plain
+        :columns="columns"
+        :selected-keys="selectedKeys"
+        :rows="rows"
+        :total="pagination.total"
+        :loading="loading"
+        :page-no="pagination.current"
+        :page-size="pagination.pageSize"
+        :page-size-options="pageSizeOptions"
+        :link-keys="linkKeys"
+        show-locate
+        :locating-id="locatingId"
+        @toggle-column="handleToggleColumn"
+        @reset-columns="handleResetColumns"
+        @page-change="handlePageChange"
+        @refresh="loadAll"
+        @export="handleExport"
+        @open-detail="handleOpenDetail"
+        @locate="handleLocate"
+      />
+    </template>
 
     <!-- 经营性用地：点宗地编号 → 看这块地下有哪些配套（不受查询条件影响） -->
     <land-facility-detail-modal
@@ -170,7 +190,7 @@
       :columns="columns"
       @close="facilityDetailVisible = false"
     />
-  </div>
+  </query-split-layout>
 </template>
 
 <script>
@@ -211,7 +231,8 @@ import {
 } from '../constants'
 import QueryConditionBuilder from './QueryConditionBuilder.vue'
 import QueryResultPanel from './QueryResultPanel.vue'
-import StatSummaryPanel from './StatSummaryPanel.vue'
+import QuerySplitLayout from './QuerySplitLayout.vue'
+import StatMetricStrip from './StatMetricStrip.vue'
 import LandFacilityDetailModal from './LandFacilityDetailModal.vue'
 import FacilityDetailModal from './FacilityDetailModal.vue'
 
@@ -222,12 +243,13 @@ export default {
     LandFacilityDetailModal,
     QueryConditionBuilder,
     QueryResultPanel,
+    QuerySplitLayout,
     ScreenButton,
     ScreenField,
     ScreenInput,
     ScreenPanel,
     ScreenSelect,
-    StatSummaryPanel
+    StatMetricStrip
   },
   props: {
     /** 'land' | 'facility' */
@@ -270,6 +292,10 @@ export default {
     metrics () {
       return metricsOf(this.dataType)
     },
+    /** 底抽屉标题：两个数据集的「结果」叫法不同，标题跟着一行代码走比写死在布局里清楚 */
+    dockTitle () {
+      return this.dataType === 'facility' ? '配套查询结果' : '查询结果'
+    },
     /** 只有经营性用地需要「点编号看该宗地配套」；配套页签点的是配套项目名称 */
     detailEnabled () {
       return this.dataType === 'land'
@@ -281,50 +307,54 @@ export default {
     linkKeys () {
       return this.detailEnabled ? ['crzdbh'] : ['ptxmmc']
     },
+    /**
+     * 条件项定义。
+     * ★ 标签宽度（labelWidth）已随版式改动删掉：条件区搬进右抽屉后字段是
+     *   `stacked`（标签在控件上方），ScreenField 的 stacked 分支根本不读
+     *   label-width，留着只会让下一个人以为调它有用。
+     */
     conditionFields () {
       if (this.dataType === 'facility') {
         return [
           // ★ multiple: true 的字段后端是 List（多值 OR / IN），
           //   走 POST 合并自定义条件时必须发数组；其余字段是单值标量。
-          this.selectField('ptxmmc', '配套项目名称', this.multiOptions('ptxmmc'), { searchable: true, labelWidth: 104, multiple: true }),
+          this.selectField('ptxmmc', '配套项目名称', this.multiOptions('ptxmmc'), { searchable: true, multiple: true }),
           this.selectField('ptsslb', '配套设施类别', this.multiOptions('ptsslb'), { multiple: true }),
           // 候选必须来自宗地表：配套表的 dkmc 可为空，且 /options?dataType=facility 本就不返回 dkmc。
           // 远程搜索而不是一次拉全表，200 条只是每批上限，全部编号都可按关键字检索到。
           this.selectField('crzdbh', '出让宗地编号', this.multiOptions('crzdbh'), {
             searchable: true,
-            labelWidth: 112,
             multiple: true,
             filterLocal: false,
             placeholder: '输入编号搜索'
           }),
           this.selectField('xzqh', '行政区划', this.multiOptions('xzqh'), { multiple: true }),
           // 功能区与行政区划并列：2026-11 拆列后，生态城/经开区等记录只能按 gnq 检索
-          this.selectField('gnq', '功能区', this.multiOptions('gnq'), { labelWidth: 88, multiple: true }),
+          this.selectField('gnq', '功能区', this.multiOptions('gnq'), { multiple: true }),
           this.selectField('xmfl', '项目分类', PROJECT_TYPE_OPTIONS),
           this.selectField('jsxx', '建设性质', BUILD_NATURE_OPTIONS),
           this.selectField('sfkg', '是否开工', YES_NO_OPTIONS),
           this.selectField('sfjg', '是否竣工', YES_NO_OPTIONS),
           this.selectField('sfyj', '是否移交', YES_NO_OPTIONS),
-          this.selectField('sfzsjtjlz', '涉及提级论证', YES_NO_OPTIONS, { labelWidth: 104 }),
-          this.selectField('tjlzsftg', '提级论证通过', YES_NO_OPTIONS, { labelWidth: 104 }),
-          this.selectField('xjpfsfwc', '项建批复完成', APPROVAL_OPTIONS, { labelWidth: 104 }),
-          this.selectField('kypfsfwc', '可研批复完成', APPROVAL_OPTIONS, { labelWidth: 104 }),
-          this.selectField('csjgspfwc', '初设概算批复', APPROVAL_OPTIONS, { labelWidth: 104 }),
+          this.selectField('sfzsjtjlz', '涉及提级论证', YES_NO_OPTIONS),
+          this.selectField('tjlzsftg', '提级论证通过', YES_NO_OPTIONS),
+          this.selectField('xjpfsfwc', '项建批复完成', APPROVAL_OPTIONS),
+          this.selectField('kypfsfwc', '可研批复完成', APPROVAL_OPTIONS),
+          this.selectField('csjgspfwc', '初设概算批复', APPROVAL_OPTIONS),
           // 资金落实情况：候选值取自库里实际出现过的值（已落实 / 未落实 …），
           // ★ 与首页看板「资金未落实」指标同源字段（zjlsqk='未落实'），所以查询与看板能对上
-          this.selectField('zjlsqk', '资金落实情况', this.multiOptions('zjlsqk'), { labelWidth: 104 })
+          this.selectField('zjlsqk', '资金落实情况', this.multiOptions('zjlsqk'))
         ]
       }
       return [
-        this.selectField('dkmc', '地块名称', this.multiOptions('dkmc'), { searchable: true, labelWidth: 88, multiple: true }),
-        this.selectField('xzqh', '行政区划', this.multiOptions('xzqh'), { labelWidth: 88, multiple: true }),
+        this.selectField('dkmc', '地块名称', this.multiOptions('dkmc'), { searchable: true, multiple: true }),
+        this.selectField('xzqh', '行政区划', this.multiOptions('xzqh'), { multiple: true }),
         this.selectField('crsjYears', '出让时间', this.multiOptions('crsjYears'), {
-          labelWidth: 88,
           placeholder: '全部年份',
           multiple: true
         }),
-        this.selectField('srr', '建设单位', this.multiOptions('srr'), { searchable: true, labelWidth: 88, multiple: true }),
-        this.selectField('xmfl', '项目分类', PROJECT_TYPE_OPTIONS, { labelWidth: 88 })
+        this.selectField('srr', '建设单位', this.multiOptions('srr'), { searchable: true, multiple: true }),
+        this.selectField('xmfl', '项目分类', PROJECT_TYPE_OPTIONS)
       ]
     },
     /** 真正会下发的自定义条件（只有「字段 + 值」都有才算） */
@@ -804,45 +834,49 @@ export default {
 @import '~@/components/screen/styles/screen-mixins.less';
 
 /*
-  纵向三段：条件（自适应高度）/ 分析结果（自适应）/ 结果表（吃掉剩余空间）。
-  ★ 结果表用 flex: 1 1 0 而不是固定高度：屏幕矮的时候它自己缩，
-    屏幕高的时候它多显示几行 —— 定死高度在 1080p 与 1440p 上必有一边难看。
+  右抽屉只有「检索条件」一段，底抽屉是「分析结果指标条（标题行）+ 结果表」。
+  ★ 条件面板 `flex: 1 1 0` 独占整块抽屉高度：2026-12-01 之前指标面板也在右抽屉里，
+    两块抢 606 高，条件区被压到只剩一个字段（用户反馈「筛选条件只剩地块名称」）。
+    指标移到结果抽屉的标题行后，条件区拿到全部高度，配套页 13 个条件也只滚一点。
+  ★ 结果表在底抽屉里是 `plain` 版（去掉自己的玻璃底与描边）：底抽屉已经有
+    一份底图，再套一层边框就是双层描边。
 */
 .stat-query {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  height: 100%;
-  min-height: 0;
-
   &__condition {
-    flex: 0 0 auto;
-  }
-
-  &__summary {
-    flex: 0 0 auto;
-  }
-
-  &__result {
     flex: 1 1 0;
-    min-height: 220px;
+    min-height: 0;
   }
 
+  /*
+   * 结果面板的尺寸由它自己声明（QueryResultPanel 的 `.query-result` 铺满底抽屉槽位），
+   * 这里不再写 flex / height —— 绝对定位的元素上再留 `flex: 1 1 auto` 看着像载荷，
+   * 其实是死声明，下一个改版式的人会以为改这里有用。
+   */
+
+  /*
+   * 条件字段：右抽屉够宽就排两列。
+   * ★ 一列排到底时 5 个条件（配套页 13 个）在 606 高的抽屉里只能露出一个多，
+   *   用户会以为「条件丢了」；两列把高度需求砍掉一半，宽度也还够
+   *   （400 - 面板内边距 32 - 列间距 12 = 356，每列 172）。
+   * ★ 320 宽的最小抽屉下 auto-fill 自动退回一列，不会把控件压成一条缝。
+   */
   &__grid {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 10px 16px;
-
-    @media (max-width: 1600px) {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
+    grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+    gap: 8px 12px;
   }
 
-  /* 「当前筛选」：一行文字 + 一键清除，说明「现在到底在下发什么条件」 */
+  /*
+   * 「当前筛选」：一行文字 + 一键清除，说明「现在到底在下发什么条件」。
+   * ★ nowrap：条件多的时候让文字自己省略，**别把「全部清除」挤到第二行** ——
+   *   它一换行就变成一段孤立的小字，看着像漏排（2026-12-02 用户截图里的样子）。
+   *   完整文案挂 title，需要逐条核对时悬停即可。
+   */
   &__filters {
     display: flex;
+    flex-wrap: nowrap;
     align-items: baseline;
-    gap: 8px;
+    gap: 4px 8px;
     margin-top: 10px;
     font-size: var(--screen-font-xs);
     color: var(--screen-text-mute);
@@ -882,17 +916,19 @@ export default {
     border-top: 1px dashed var(--screen-border);
   }
 
+  /*
+   * 四个动作按钮排 2×2：400 宽的抽屉里一行放不下（实测「自定义条件」必被挤到
+   * 第二行，还各占半行），排成两列两行反而整齐，也把页脚高度压到约 76px ——
+   * 页脚省下的每一像素都是条件区能多露一个字段。
+   */
   &__actions {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-  }
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
 
-  &__tip {
-    margin-left: auto;
-    font-size: var(--screen-font-xs);
-    color: var(--screen-text-mute);
+    > * {
+      width: 100%;
+    }
   }
 }
 </style>

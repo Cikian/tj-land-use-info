@@ -21,6 +21,17 @@
         @change="handleUploadChange">
         <a-button type="primary" icon="upload" :loading="uploading">上传档案文件</a-button>
       </a-upload>
+      <!--
+        ★ 压缩包解压开关：默认**关**（需求口径「解压与否在上传时可选，默认不解压」）。
+          勾上后传 zip / rar / 7z 会把包里的文件逐个展开成卷内文件（都先挂默认类别，
+          每一行仍可单独改类别）；压缩包本身不留，解压失败时才按普通文件保留。
+      -->
+      <a-checkbox
+        v-model="unzipArchive"
+        :disabled="uploading"
+        :title="'勾选后，上传 zip / rar / 7z 会解压成多个卷内文件；不勾选则按普通文件保存'">
+        解压压缩包
+      </a-checkbox>
       <span class="archive-file-table__hint">
         允许 {{ allowedExtText }}，单文件不超过 {{ maxSizeMb }}MB；每个文件必须选择一个档案类别（末级）
       </span>
@@ -97,6 +108,7 @@
   import { getFileAccessHttpUrl } from '@/api/manage'
   import { archiveUrl, buildDownloadUrl, queryArchiveFilePreview } from '@/api/land/archive'
   import { resolvePreviewMode } from '@/api/land/filePreview'
+  import { extractArchive, isArchiveFile, describeSkipped } from '@/api/land/archiveExtract'
   import CategoryPicker from './CategoryPicker'
   import ArchiveFilePreviewModal from './ArchiveFilePreviewModal'
 
@@ -134,6 +146,8 @@
     data () {
       return {
         uploading: false,
+        /** 上传压缩包时是否解压（默认关；勾上后 zip/rar/7z 会展开成多个卷内文件） */
+        unzipArchive: false,
         defaultCategoryId: undefined,
         maxSizeMb: 200,
         allowedExt: [
@@ -207,38 +221,101 @@
         if (status === 'uploading') {
           return
         }
-        this.uploading = false
-        if (status === 'done') {
-          const res = info.file.response || {}
-          if (res.success === false) {
-            this.$message.error(res.message || `文件「${info.file.name}」上传失败`)
-            return
-          }
-          // jeecg 通用上传接口把相对路径放在 message 里
-          const storePath = res.message || res.result
-          if (!storePath) {
-            this.$message.error(`文件「${info.file.name}」上传成功但未返回存储路径`)
-            return
-          }
-          this.appendFile({
-            id: null,
-            categoryId: this.defaultCategoryId,
-            fileName: info.file.name,
-            fileTitle: this.stripExt(info.file.name),
-            fileExt: this.resolveExt(info.file.name),
-            fileSize: info.file.size,
-            storePath: storePath,
-            storeType: 'local',
-            status: '已归档'
-          })
-          this.$message.success(`「${info.file.name}」上传成功`)
-        } else if (status === 'error') {
+        if (status === 'error') {
+          this.uploading = false
           this.$message.error(`文件「${info.file.name}」上传失败，请检查后端服务与上传目录权限`)
+          return
+        }
+        if (status !== 'done') {
+          this.uploading = false
+          return
+        }
+        const res = info.file.response || {}
+        if (res.success === false) {
+          this.uploading = false
+          this.$message.error(res.message || `文件「${info.file.name}」上传失败`)
+          return
+        }
+        // jeecg 通用上传接口把相对路径放在 message 里
+        const storePath = res.message || res.result
+        if (!storePath) {
+          this.uploading = false
+          this.$message.error(`文件「${info.file.name}」上传成功但未返回存储路径`)
+          return
+        }
+        const name = info.file.name
+        // ★ 勾了解压且是压缩包：走「解压成多个卷内文件」，本条压缩包不加入表格
+        if (this.unzipArchive && isArchiveFile(name)) {
+          this.extractUploaded(info.file, name, storePath)
+          return
+        }
+        this.uploading = false
+        this.appendFile(this.buildFileRow(name, info.file.size, storePath))
+        this.$message.success(`「${name}」上传成功`)
+      },
+
+      /**
+       * 把一个**已上传**的压缩包解压成多个卷内文件。
+       *
+       * <p>业务口径（2026-12-03 确认）：解压成功后不留压缩包；
+       * 解压失败或一个文件都没解出来时，压缩包按普通文件保留 —— 不能让用户选中的文件消失。
+       *
+       * <p>解出来的每个文件都先挂「批量上传默认类别」，行内仍可逐个改类别；
+       * 默认类别还没选时同样能解压，只是会在底部提示「有 N 个文件还没选类别」（原有的校验会拦住提交）。
+       *
+       * @param {object} file      a-upload 的原始 file（取名字与字节数兜底）
+       * @param {string} name      原始文件名
+       * @param {string} storePath 压缩包的相对存储路径
+       */
+      extractUploaded (file, name, storePath) {
+        extractArchive(storePath, name).then(res => {
+          const payload = (res && res.success && res.result) || {}
+          const items = payload.files || []
+          if (!items.length) {
+            // 空包 / 全被白名单挡掉 / 接口返回失败：交给 catch 走「保留压缩包」
+            throw new Error((res && res.message) || '压缩包内没有可解压的文件')
+          }
+          const rows = items.map(item => this.buildFileRow(item.fileName, item.fileSize, item.storePath))
+          this.appendFiles(rows)
+          this.$message.success(`「${name}」已解出 ${rows.length} 个文件`)
+          const skippedText = describeSkipped(payload.skipped)
+          if (skippedText) {
+            this.$message.warning(skippedText)
+          }
+        }).catch(e => {
+          const reason = (e && e.message) || '解压失败'
+          this.appendFile(this.buildFileRow(name, file && file.size, storePath))
+          this.$message.warning(`「${name}」未解压（${reason}），已按普通文件保存`)
+        }).then(() => {
+          this.uploading = false
+        })
+      },
+
+      /** 一条卷内文件记录（单独上传与解压出来的文件共用同一套字段） */
+      buildFileRow (fileName, fileSize, storePath) {
+        return {
+          id: null,
+          categoryId: this.defaultCategoryId,
+          fileName,
+          fileTitle: this.stripExt(fileName),
+          fileExt: this.resolveExt(fileName),
+          fileSize: fileSize,
+          storePath,
+          storeType: 'local',
+          status: '已归档'
         }
       },
+
       appendFile (file) {
-        const next = (this.value || []).slice()
-        next.push(file)
+        this.appendFiles([file])
+      },
+
+      /** 一次追加多条（解压时一批几十个，逐条 emit 会让父组件重渲染几十次） */
+      appendFiles (rows) {
+        if (!rows || !rows.length) {
+          return
+        }
+        const next = (this.value || []).slice().concat(rows)
         this.$emit('input', next)
       },
       // ------------------------------------------------------------------

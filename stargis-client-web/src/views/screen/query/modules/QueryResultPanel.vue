@@ -21,7 +21,7 @@
       后端把「这 5 列是什么」和「这 5 列的值」一起返回（见 QueryPageVO 注释），
       列与数据天然对齐；旧系统是两次请求，改了自定义列之后表格会错位。
   -->
-  <screen-panel class="query-result" :title="title" scrollable>
+  <screen-panel class="query-result" :title="title" :variant="plain ? 'plain' : 'default'" :bar="!plain" scrollable>
     <template #extra>
       <span class="query-result__total">
         共 <b>{{ total }}</b> 条
@@ -161,7 +161,19 @@ export default {
   name: 'QueryResultPanel',
   components: { ScreenButton, ScreenDataTable, ScreenPanel, ScreenPagination },
   props: {
-    title: { type: String, default: '查询结果' },
+    /**
+     * 面板标题。
+     * ★ 默认空：结果表装在底抽屉里（QuerySplitLayout 的 ScreenBottomDock），
+     *   抽屉标题栏已经写了「查询结果 / 配套查询结果」，面板再写一遍就是同一行
+     *   字出现两次（2026-12-01 用户反馈「右侧面板很奇怪」里的一条）。
+     */
+    title: { type: String, default: '' },
+    /**
+     * 去掉自己的玻璃底与描边（ScreenPanel 的 plain 变体）。
+     * ★ 结果表现在装在底部抽屉里（QuerySplitLayout 的 ScreenBottomDock），
+     *   抽屉自己已经有一张底图，再套一层边框就是双层描边。
+     */
+    plain: { type: Boolean, default: false },
     /** 后端 QueryColumnVO[]（全部可选列） */
     columns: { type: Array, default: () => [] },
     /** 当前选中显示的列 key */
@@ -258,6 +270,28 @@ export default {
 @import '~@/components/screen/styles/screen-mixins.less';
 
 .query-result {
+  /*
+   * 铺满底抽屉的槽位（QuerySplitLayout 的 `#result` → `.query-split__dock-slot`）。
+   *
+   * ★ 为什么由面板自己声明，而不是让布局组件去选它（2026-12-02）：
+   *   布局里那条 `.query-split__dock-slot > *` 选不中插槽内容（插槽 vnode 不带
+   *   布局组件的 `data-v`），规则静默失效 —— 面板退回内容高度，表格一路往下长，
+   *   分页条被抽屉裁在可视区外，用户看到的就是「表格不能滚动、也翻不了页」。
+   *   根节点的 class 写在本组件模板里，作用域标记一定在身上，这条规则不依赖任何
+   *   跨组件选择器，也就不会随别人的样式顺序失效。
+   *
+   * ★ 用绝对定位铺满（不是 `height: 100%`）：截位父级 `.query-split__dock-slot`
+   *   本身就是 `position: absolute; inset: 0`，与其赌「百分比链在每一层都成立」，
+   *   不如让高度只取决于这一个盒子（AGENTS §3.18 同一条结论）。
+   *   box-sizing: border-box 是必须的：ScreenPanel 自带 1px 描边，
+   *   content-box 下会多出 2px，右/下边线会顶出抽屉。
+   *   panel 内部（head / body / footer）自己按 flex 分配：body 滚动、页脚常驻底沿。
+   */
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  min-height: 0;
+
   &__total {
     font-size: var(--screen-font-sm);
     color: var(--screen-text-sub);

@@ -74,4 +74,44 @@ public interface ArchiveCategoryMapper extends BaseMapper<ArchiveCategory> {
      * @return 文件数
      */
     int countArchiveByCategoryPath(@Param("categoryPath") String categoryPath);
+
+    /**
+     * 按案卷统计「某类别子树」下的卷内文件数 —— 迁移前算影响面 & 写操作记录用。
+     *
+     * @param categoryPath 类别 path（主键串），匹配整棵子树
+     * @return [{archiveId, cnt}]
+     */
+    List<Map<String, Object>> countFilesGroupByArchive(@Param("categoryPath") String categoryPath);
+
+    /**
+     * 把「某类别子树」下的全部卷内文件改挂到目标类别。
+     *
+     * <p>★ 一条 UPDATE 完成，不逐条 updateById：类别迁移动辄几十上百个文件，
+     * 逐条写既慢又会把事务放大；{@code category_path / category_name} 是冗余列，
+     * 必须与 {@code category_id} 同批改写，否则列表显示与按类别的检索/统计会对不上。
+     *
+     * @param categoryPath 源类别 path（主键串），匹配整棵子树
+     * @param targetId     目标类别ID
+     * @param targetPath   目标类别 path（冗余写回）
+     * @param targetName   目标类别全路径名称（冗余写回）
+     * @return 受影响文件行数
+     */
+    int migrateFilesCategory(@Param("categoryPath") String categoryPath,
+                             @Param("targetId") String targetId,
+                             @Param("targetPath") String targetPath,
+                             @Param("targetName") String targetName);
+
+    /**
+     * 按 path 前缀逻辑删除整棵子树（含自身）。
+     *
+     * <p>为什么不用 BaseMapper 的 wrapper 删除：这里是「一条 SQL 删一棵树」，
+     * 显式写出来才能保证「包含自身」这条语义不被 MyBatis-Plus 的逻辑删除改写弄错，
+     * 也便于调用方核对受影响行数。
+     *
+     * @param pathPrefix 子树根 path，如 /A/B
+     * @param updateBy   操作人
+     * @return 受影响类别行数
+     */
+    int softDeleteByPathPrefix(@Param("pathPrefix") String pathPrefix,
+                               @Param("updateBy") String updateBy);
 }

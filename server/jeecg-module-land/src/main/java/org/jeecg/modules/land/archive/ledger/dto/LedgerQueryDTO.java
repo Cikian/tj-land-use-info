@@ -95,6 +95,28 @@ public class LedgerQueryDTO implements Serializable {
      */
     private String missingMaterial;
 
+    /**
+     * ★「状态与资料自相矛盾」筛选（2026-11-30 新增；整改测试报告 1118 的 P1-06
+     * 「识别到未归集的档案不全」）。
+     *
+     * <p><b>为什么要下沉到 SQL</b>：此前这类矛盾只有前端在列表行上画一行黄色小字
+     * （{@code statusMaterialWarning}），识别范围**只覆盖当前这一页**——
+     * 翻到第 2 页就看不到、也无法计数、无法导出，于是「状态已是『已移交』，
+     * 但道路工程移交单 / 养护协议 / 移交文件尚未归集」的台账只被认出一小部分。
+     * 现在判定变成查询条件，列表 / 统计 / 导出共用同一段 {@code queryWhere}，
+     * 识别范围 = 命中全部台账（不受分页限制）。
+     *
+     * <p>取值（{@code RoadAcceptanceLedgerServiceImpl#normalize} 白名单校验，非法直接报错）：
+     * <ul>
+     *   <li>{@code handover} —— 状态「已移交」，但移交单 / 养护协议 / 移交文件至少缺一类；</li>
+     *   <li>{@code acceptance} —— 状态「已验收」，但没有竣工验收报告；</li>
+     *   <li>{@code any} —— 上面两类任一。</li>
+     * </ul>
+     * 三条规则与前端 {@code ledger/constants.js} 的 {@code statusMaterialWarning} 一一对应，
+     * 改一处必须同步另一处，否则会出现「提示说有、筛出来没有」。
+     */
+    private String materialConflict;
+
     /** 已归集资料数下限（含） */
     private Integer beginMaterialCount;
 

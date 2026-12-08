@@ -86,7 +86,6 @@
     </a-spin>
 
     <div class="facility-detail__footer">
-      <a-button icon="partition" @click="handleOpenProcess">查看环节进度</a-button>
       <a-button @click="handleClose">关闭</a-button>
     </div>
   </a-modal>
@@ -105,10 +104,11 @@
    *   详情是**阅读态**。用只读描述列表能一屏看到更多字段（两列排布）、
    *   也不会让人误以为可以就地编辑。
    *
-   * ★ 「查看环节进度」为什么由详情弹窗 emit 给父页面而不是自己弹一个：
-   *   环节进度的编辑要联动父页面的第三步区块（保存后要刷新整棵树、
-   *   要显示日历时效性提示）。弹窗各自持有一份状态会两边不同步 ——
-   *   典型症状是「在详情里改完，回到主页面进度条还是旧的」。
+   * ★ 原来这里有个「查看环节进度」按钮，由本弹窗 emit open-process 给父页面的第三步骤区块：
+   *   环节进度的编辑要联动父页面刷新整棵树，弹窗自己持一份状态会两边不同步。
+   *   29 环节进度已于 2026-12-03 按业务要求停用（现场按单位统一收表填报，不逐环节上报时间），
+   *   父页面不再有可联动的区块，按钮与事件一并删掉 —— 留着会指向一个不存在的流程。
+   *   详情只读字段与附件目录树不受影响：它们才是这个弹窗的职责。
    */
   export default {
     name: 'FacilityDetailModal',
@@ -246,13 +246,6 @@
         downloadAttachment(file.id, file.fileName)
       },
       handleClose () {
-        this.visible = false
-      },
-      handleOpenProcess () {
-        if (!this.detail) {
-          return
-        }
-        this.$emit('open-process', this.detail.id)
         this.visible = false
       },
       isEmpty (value) {

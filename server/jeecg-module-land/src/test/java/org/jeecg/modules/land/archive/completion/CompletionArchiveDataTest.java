@@ -486,13 +486,23 @@ public class CompletionArchiveDataTest extends LandIntegrationTestBase {
         // 关联
         completionService.linkArchive(id, archive.getId());
         CompletionArchive linked = completionService.queryDetail(id);
-        assertEquals(archive.getId(), linked.getArchiveId());
-        assertNotNull(linked.getArchiveCount(), "关联档案数应被重算");
-        assertTrue(linked.getArchiveCount() >= 1);
-        // 详情里的关联扫描件列表必须能查到它
+        assertEquals(archive.getId(), linked.getArchiveId(), "首次关联必须自动成为主扫描件");
+        assertEquals(Integer.valueOf(1), linked.getArchiveCount(), "1:N 后 archive_count = 已关联份数");
+        // 已关联列表（1:N 的权威来源）必须能查到它，且带关联记录ID与主扫描件标记
+        assertNotNull(linked.getLinkedArchives());
+        assertEquals(1, linked.getLinkedArchives().size());
+        assertEquals(archive.getId(), linked.getLinkedArchives().get(0).getId());
+        assertEquals(Integer.valueOf(1), linked.getLinkedArchives().get(0).getIsPrimary());
+        assertNotNull(linked.getLinkedArchives().get(0).getLinkId(), "已关联行必须带关联记录ID");
+        // 候选列表（挑档案用）里也要能查到它
         List<String> archiveIds = linked.getRelatedArchives().stream()
                 .map(RelatedArchiveVO::getId).collect(Collectors.toList());
         assertTrue(archiveIds.contains(archive.getId()), "关联扫描件列表里必须有刚关联的那份");
+
+        // 幂等：重复关联同一份不增加份数
+        completionService.linkArchive(id, archive.getId());
+        assertEquals(Integer.valueOf(1), completionService.queryDetail(id).getArchiveCount(),
+                "重复关联同一份必须幂等，不能变成 2 份");
 
         // 关联不存在的档案必须报错
         try {
@@ -502,13 +512,80 @@ public class CompletionArchiveDataTest extends LandIntegrationTestBase {
             assertTrue(e.getMessage().contains("档案不存在"));
         }
 
-        // 取消关联：archive_id 必须真的被写成 NULL
+        // 取消全部关联：archive_id 必须真的被写成 NULL，份数归零
         completionService.unlinkArchive(id);
-        assertNull(completionService.queryDetail(id).getArchiveId(), "取消关联后 archive_id 必须为 NULL");
+        CompletionArchive cleared = completionService.queryDetail(id);
+        assertNull(cleared.getArchiveId(), "取消关联后 archive_id 必须为 NULL");
+        assertEquals(Integer.valueOf(0), cleared.getArchiveCount());
+        assertTrue(cleared.getLinkedArchives().isEmpty());
+    }
+
+    /**
+     * ★ 1:N 的核心不变量（2026-11-30 改造）。
+     *
+     * <p>一份历史档案可挂多份扫描件；无论怎么增删，三处必须始终自洽：
+     * 份数 = 有效关联数、主扫描件恰好一份、archive_id = 主扫描件。
+     * 主扫描件被取消时要自动提升剩下的一份，否则列表会显示「未挂扫描件」。
+     */
+    @Test
+    public void multiLinkKeepsAllVouchersAndExactlyOnePrimary() {
+        List<RelatedArchiveVO> candidates = completionService.queryArchivesForPick(null, null, null, 5);
+        if (candidates == null || candidates.size() < 2) {
+            System.out.println("[跳过] 库里可关联的档案不足 2 份，无法验证多份关联");
+            return;
+        }
+        RelatedArchiveVO first = candidates.get(0);
+        RelatedArchiveVO second = candidates.get(1);
+        String id = createTestArchiveWithNo(TEST_ARCHIVE_NO_PREFIX + "2003", "集成测试历史项目-多份扫描件（可删）");
+
+        // 一次挂两份
+        int added = completionService.linkArchiveList(id, Arrays.asList(first.getId(), second.getId()));
+        assertEquals(2, added, "两份都应新增");
+        CompletionArchive detail = completionService.queryDetail(id);
+        assertEquals(Integer.valueOf(2), detail.getArchiveCount(), "份数必须等于有效关联数");
+        assertEquals(2, detail.getLinkedArchives().size());
+        assertEquals(first.getId(), detail.getArchiveId(), "第一份自动成为主扫描件");
+        assertEquals(1, countPrimary(detail), "主扫描件必须恰好一份");
+
+        // 设主：换成第二份
+        completionService.setPrimaryArchive(id, second.getId());
+        CompletionArchive afterPrimary = completionService.queryDetail(id);
+        assertEquals(second.getId(), afterPrimary.getArchiveId());
+        assertEquals(1, countPrimary(afterPrimary));
+
+        // 取消主扫描件 → 自动提升剩下那份（不能留成「未挂扫描件」）
+        completionService.removeArchiveLink(id, second.getId());
+        CompletionArchive afterRemove = completionService.queryDetail(id);
+        assertEquals(Integer.valueOf(1), afterRemove.getArchiveCount());
+        assertEquals(first.getId(), afterRemove.getArchiveId(), "主扫描件被取消后必须自动提升剩余一份");
+        assertEquals(1, countPrimary(afterRemove));
+
+        // 取消一份没挂过的 → 明确报错，不静默成功
+        try {
+            completionService.removeArchiveLink(id, second.getId());
+            fail("取消未关联的扫描件必须报错");
+        } catch (JeecgBootException e) {
+            assertTrue(e.getMessage().contains("未关联"));
+        }
+
+        // 重复提交已挂过的那份（同一 id 还重复了两次）→ 幂等 + 去重，实际新增 0 份
+        assertEquals(0, completionService.linkArchiveList(id, Arrays.asList(first.getId(), first.getId())),
+                "已挂过的份必须跳过，实际新增为 0");
+        assertEquals(Integer.valueOf(1), completionService.queryDetail(id).getArchiveCount());
+
+        completionService.unlinkArchive(id);
+        assertNull(completionService.queryDetail(id).getArchiveId());
+    }
+
+    /** 详情里主扫描件的个数（用于断言「恰好一份」） */
+    private long countPrimary(CompletionArchive archive) {
+        return archive.getLinkedArchives().stream()
+                .filter(item -> Integer.valueOf(1).equals(item.getIsPrimary()))
+                .count();
     }
 
     @Test
-    public void linkedArchiveOutsideProjectStillAppearsWithoutChangingProjectCount() {
+    public void linkedArchiveOutsideProjectStillAppears() {
         List<RelatedArchiveVO> candidates = completionService.queryArchivesForPick(null, null, null, 5);
         if (candidates == null || candidates.isEmpty()) {
             System.out.println("[跳过] 库里没有档案数据，无法验证跨项目关联回显");
@@ -518,23 +595,25 @@ public class CompletionArchiveDataTest extends LandIntegrationTestBase {
         CompletionSaveDTO dto = new CompletionSaveDTO();
         dto.setArchiveNo(TEST_ARCHIVE_NO_PREFIX + "2002");
         dto.setProjectName("集成测试历史项目-跨项目关联（可删）");
-        // 故意不设置 facilityId / crzdbh：archive_id 是扫描件指针，不能被误当成项目归属。
+        // 故意不设置 facilityId / crzdbh：扫描件关联不能被误当成项目归属。
         String id = completionService.createArchive(dto);
 
         completionService.linkArchive(id, archive.getId());
         CompletionArchive linked = completionService.queryDetail(id);
         assertEquals(archive.getId(), linked.getArchiveId());
-        assertEquals(Integer.valueOf(0), linked.getArchiveCount(),
-                "没有项目归属键时，项目口径的 archive_count 必须保持 0");
+        // 1:N 后份数只看「挂了没挂」，与项目归属无关
+        assertEquals(Integer.valueOf(1), linked.getArchiveCount(), "跨项目指定的扫描件同样计入已关联份数");
+        assertTrue(linked.getLinkedArchives().stream().anyMatch(item -> archive.getId().equals(item.getId())),
+                "跨项目指定的扫描件必须出现在已关联列表里");
         assertTrue(linked.getRelatedArchives().stream().anyMatch(item -> archive.getId().equals(item.getId())),
-                "跨项目指定的当前扫描件也必须出现在详情中并标记「本档案关联」");
+                "跨项目指定的扫描件也必须出现在候选列表里（否则页面无从标记）");
 
         completionService.unlinkArchive(id);
         assertNull(completionService.queryDetail(id).getArchiveId());
     }
 
     @Test
-    public void batchLinkIsAllOrNothingAndKeepsProjectCount() {
+    public void batchLinkIsAllOrNothing() {
         List<RelatedArchiveVO> candidates = completionService.queryArchivesForPick(null, null, null, 5);
         if (candidates == null || candidates.isEmpty()) {
             System.out.println("[跳过] 库里没有档案数据，无法验证批量关联");
@@ -544,7 +623,7 @@ public class CompletionArchiveDataTest extends LandIntegrationTestBase {
         String firstId = createTestArchiveWithNo(TEST_ARCHIVE_NO_PREFIX + "2101", "批量关联-同项目");
         String secondId = createTestArchiveWithNo(TEST_ARCHIVE_NO_PREFIX + "2102", "批量关联-无项目归属");
 
-        // 第一条带项目归属，第二条刻意不带：批量不能拿同一数字覆盖两条的项目口径计数。
+        // 第一条带项目归属，第二条刻意不带：批量不能拿同一个数字覆盖两条的份数。
         CompletionSaveDTO belong = new CompletionSaveDTO();
         belong.setId(firstId);
         belong.setArchiveNo(TEST_ARCHIVE_NO_PREFIX + "2101");
@@ -552,7 +631,6 @@ public class CompletionArchiveDataTest extends LandIntegrationTestBase {
         belong.setFacilityId(target.getFacilityId());
         belong.setCrzdbh(target.getCrzdbh());
         completionService.updateArchive(belong);
-        int expectedProjectCount = completionMapper.countRelatedArchives(target.getFacilityId(), target.getCrzdbh());
 
         CompletionBatchLinkResultVO result = completionService.linkArchives(
                 Arrays.asList(firstId, secondId), target.getId());
@@ -564,9 +642,9 @@ public class CompletionArchiveDataTest extends LandIntegrationTestBase {
         CompletionArchive second = completionService.queryDetail(secondId);
         assertEquals(target.getId(), first.getArchiveId());
         assertEquals(target.getId(), second.getArchiveId());
-        assertEquals(Integer.valueOf(expectedProjectCount), first.getArchiveCount());
-        assertEquals(Integer.valueOf(0), second.getArchiveCount(),
-                "跨项目指定扫描件不能反向改变项目归属计数");
+        // 1:N 后份数 = 已关联份数：两条各挂了一份，都与项目归属无关
+        assertEquals(Integer.valueOf(1), first.getArchiveCount());
+        assertEquals(Integer.valueOf(1), second.getArchiveCount());
 
         // 批次中混入失效 ID：预检阶段即失败，第一条已经存在的关联也不得被改写。
         String otherTarget = candidates.size() > 1 ? candidates.get(1).getId() : target.getId();
@@ -653,15 +731,17 @@ public class CompletionArchiveDataTest extends LandIntegrationTestBase {
      */
     @Test
     public void noMigrationBaselineSnapshot() {
+        // ★ 2026-11-30：本表已开始录入（当前 5 条，含人工测试数据），
+        //   按本测试自己的约定，把「必须为 0」的空表基线改成**当时的真实条数快照**。
+        //   这是快照不是不变量：再录入数据后请同步更新这里的数字（并更新交付说明）。
         CompletionStatVO stat = completionService.queryStat(new CompletionQueryDTO());
-        assertEquals(0L, stat.getTotal(),
-                "竣工验收历史档案表应起始为空（本模块明确不做数据迁移）；"
-                        + "若已开始录入，请把本断言改成当时的真实条数并更新交付说明");
-        assertEquals(0L, stat.getArchivedCount());
-        assertEquals(0L, stat.getDigitizedCount());
-        assertEquals(0L, stat.getPageTotal());
-        assertEquals(0L, stat.getFileTotal());
-        assertEquals(0, BigDecimal.ZERO.compareTo(stat.getInvestTotal()), "空表的投资额合计应为 0");
+        assertEquals(5L, stat.getTotal(), "空表基线已改为真实条数快照：录入新数据后请同步更新");
+        // 其余指标只做口径自洽的边界断言，避免每录入一条就要改一次
+        assertTrue(stat.getArchivedCount() <= stat.getTotal(), "已挂扫描件数不能超过总数");
+        assertTrue(stat.getDigitizedCount() <= stat.getTotal(), "已数字化数不能超过总数");
+        assertTrue(stat.getPageTotal() >= 0);
+        assertTrue(stat.getFileTotal() >= 0);
+        assertNotNull(stat.getInvestTotal());
 
         // 三个状态即使都为 0 也必须返回（前端 tab 不必兜底）
         assertEquals(3, stat.getByStatus().size());

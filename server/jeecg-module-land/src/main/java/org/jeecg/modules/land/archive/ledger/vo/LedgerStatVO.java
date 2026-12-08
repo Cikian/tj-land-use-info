@@ -43,6 +43,19 @@ public class LedgerStatVO implements Serializable {
     /** 一类资料都没归集的条数（material_count = 0） */
     private long emptyMaterialCount;
 
+    /**
+     * ★状态「已移交」但移交凭证（移交单 / 养护协议 / 移交文件）至少缺一类的条数。
+     *
+     * <p>这是台账里最需要被认出来的一类矛盾：状态已经走到「已移交」，
+     * 而支撑这个状态的资料还没归集。判定口径与列表条件
+     * {@code materialConflict=handover} 完全一致（SQL 侧同一套 CASE/WHERE），
+     * 因此「角标上写的数」与「点进去筛出来的行数」必然相等。
+     */
+    private long handoverMissingCount;
+
+    /** ★状态「已验收」但没有竣工验收报告的条数（口径同 {@code materialConflict=acceptance}） */
+    private long acceptanceMissingCount;
+
     /** 按状态（未验收/验收中/已验收/已移交；服务端补齐 4 项，数量为 0 也返回） */
     private List<NameCount> byStatus;
 

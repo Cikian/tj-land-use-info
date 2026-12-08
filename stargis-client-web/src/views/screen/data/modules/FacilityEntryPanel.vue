@@ -99,10 +99,6 @@
             <screen-button type="danger" size="sm" icon="trash">批量移除</screen-button>
           </screen-popconfirm>
 
-          <screen-button size="sm" icon="layers" :disabled="!isLandMode" @click="handleOpenFirstProcess">
-            打开配套流程
-          </screen-button>
-
           <screen-button size="sm" icon="reload" :loading="loading" @click="loadData">刷新</screen-button>
         </template>
 
@@ -139,8 +135,8 @@
     <facility-form-modal ref="formModal" @ok="handleSaved" />
     <facility-geo-import-modal ref="geoImportModal" @ok="handleGeoImported" />
     <!--
-      详情弹窗是本页唯一的查看入口：基本信息 / 配套流程 / 附件 / 操作记录都是它的页签，
-      其中「配套流程」（29 环节进度）是内嵌在页签里的实视图，不再另开整屏弹窗。
+      详情弹窗是本页唯一的查看入口：基本信息 / 附件 / 操作记录都是它的页签。
+      ★ 2026-12-03 起「配套流程」（29 环节）随业务决定整体停用，不再是它的一页。
     -->
     <facility-detail-modal
       ref="detailModal"
@@ -577,8 +573,9 @@ export default {
 
     handleEdit (record) {
       if (!record || !record.id) return
-      // 详情里可能还有未保存的环节进度，close() 会先确认；用户点「取消」就别再开表单
-      if (this.$refs.detailModal && this.$refs.detailModal.close() === false) return
+      // 详情弹窗盖在列表上时先收起来（它的 close() 现在恒为 true：环节停用后
+      // 详情里已没有「未保存的进度」需要确认，附件是即时落库的）
+      if (this.$refs.detailModal) this.$refs.detailModal.close()
       this.$refs.formModal.showEdit(record)
     },
 
@@ -813,29 +810,15 @@ export default {
     },
 
     handleDetail (record) {
-      this.$refs.detailModal.open(record, 'base')
+      this.$refs.detailModal.open(record)
     },
 
     /**
-     * 详情里的配套流程进度已落库：重拉列表。
-     * 整体完成度与逾期数都从后端汇总而来，改完环节必须让列表跟着变。
+     * 详情里的附件增删后重拉列表：列表的「附件数」列要跟着变。
+     * ★ 原注释说的是「环节进度落库后重算完成度」，环节停用后只剩附件这一条变化源。
      */
     handleDetailChanged () {
       this.loadData()
-    },
-
-    /**
-     * 标题栏的「打开配套流程」：宗地模式下默认打开第一个配套的详情，并直接落在
-     * 「配套流程」页签上。
-     * ★ 2026-11-24 起配套流程不再单独开弹窗，它只是详情弹窗的一页 ——
-     *   所以这里不能再 open 一个流程面板，而是按页签打开详情。
-     */
-    handleOpenFirstProcess () {
-      if (!this.dataSource.length) {
-        toast.warning('该宗地还没有配套项目')
-        return
-      }
-      this.$refs.detailModal.open(this.dataSource[0], 'process')
     },
 
     /* ---------------- 移除 ---------------- */

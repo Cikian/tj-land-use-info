@@ -73,6 +73,12 @@ const FILES = [
   'src/views/screen/archive/modules/completion/CompletionDetailModal.vue',
   // 1118 P2-06 竣工验收历史档案「批量关联档案」（多选 + 事务提交，2026-11-19 新增）
   'src/views/screen/archive/modules/completion/CompletionBatchLinkModal.vue',
+  // 2026-12-01 档案类别「迁移并移除 / 合并」弹窗（有文件的类别不再只能逐个改文件）
+  'src/views/screen/archive/modules/CategoryMigrateModal.vue',
+  // 2026-12-03 档案卷内文件表（加了「解压压缩包」开关）+ 解压接口封装：
+  // 这两处原来都在清单外，改模板/less 只能等打包才发现，顺手登记
+  'src/api/land/archiveExtract.js',
+  'src/views/screen/archive/modules/ArchiveFileTable.vue',
 
   // ===== 数据管理（方案 2.3.1（三）第 1/2/3/6 项 + 配套导入/附件）=====
   // ★ 与上面同一约定：新增模块必须登记到这里，否则模板/less/import 路径三类问题
@@ -143,6 +149,12 @@ const FILES = [
   'src/api/land/statQuery.js',
   'src/views/screen/query/constants.js',
   'src/views/screen/query/index.vue',
+  // 2026-12-01：查询统计改成「左右下三块抽屉」，新增两槽布局组件（右抽屉 + 底抽屉）。
+  // ★ 必须登记：它同时用到 /deep/ 覆盖 ScreenBottomDock 的内容区、module 级单例
+  //   与 ScreenResizeBar，样式块写坏时只有真正编译过的文件才会报出来。
+  'src/views/screen/query/modules/QuerySplitLayout.vue',
+  // 2026-12-01：「分析结果」指标条（挂在下方结果抽屉的标题行里）
+  'src/views/screen/query/modules/StatMetricStrip.vue',
   'src/views/screen/query/modules/StatQueryView.vue',
   'src/views/screen/query/modules/AdvancedQueryView.vue',
   'src/views/screen/query/modules/StatSummaryPanel.vue',

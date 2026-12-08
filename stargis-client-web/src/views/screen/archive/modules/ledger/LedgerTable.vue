@@ -37,13 +37,19 @@
     <!-- 道路名称：主标题 + 资料/状态矛盾提示（第二行小字，不阻断操作） -->
     <template #roadName="{ row }">
       <span class="ledger-table__name" :title="row.roadName || ''">{{ row.roadName || '—' }}</span>
-      <span v-if="warningOf(row)" class="ledger-table__warn">
+      <!--
+        ★ 提示语必须**夹在本列宽度内**：这条列是 268px 的固定列，
+          而「状态为『已移交』，但『道路工程移交单、养护协议、移交文件』尚未归集」
+          有 30 多个字，不截断就会压到右边的行政区划列上（两列字叠在一起谁也看不清）。
+          完整文案放 title，且列表标题栏有「N 条已移交缺移交凭证」入口可以筛全。
+      -->
+      <span v-if="warningOf(row)" class="ledger-table__warn" :title="warningOf(row)">
         <screen-icon name="alert-triangle" :size="12" />
-        {{ warningOf(row) }}
+        <span class="ledger-table__warn-text">{{ warningOf(row) }}</span>
       </span>
-      <span v-else-if="isOrphan(row)" class="ledger-table__warn">
+      <span v-else-if="isOrphan(row)" class="ledger-table__warn" title="出让宗地在系统里找不到，需核对补录">
         <screen-icon name="alert-triangle" :size="12" />
-        出让宗地待核对
+        <span class="ledger-table__warn-text">出让宗地待核对</span>
       </span>
     </template>
 
@@ -227,6 +233,9 @@ export default {
     align-items: center;
     gap: 4px;
     margin-top: 2px;
+    // 夹在固定列宽内：超出的部分省略，完整文案在 title 里
+    max-width: 100%;
+    overflow: hidden;
     font-size: var(--screen-font-xs);
     line-height: 1.4;
     color: var(--screen-warning);
@@ -234,6 +243,12 @@ export default {
     /deep/ .screen-icon {
       flex: 0 0 auto;
     }
+  }
+
+  &__warn-text {
+    // flex 子项默认 min-width:auto 不会收缩，必须显式置 0 省略号才生效
+    min-width: 0;
+    .screen-ellipsis();
   }
 
   &__material {

@@ -51,6 +51,14 @@
       leafOnly: {
         type: Boolean,
         default: true
+      },
+      /**
+       * 需要整棵剪掉的子树根ID（如「类别合并」时不能把文件迁到本类别自己的子树里）。
+       * 直接交给后端 /tree 的 excludeId，前端不再重复过滤。
+       */
+      excludeId: {
+        type: String,
+        default: ''
       }
     },
     data () {
@@ -64,10 +72,20 @@
     created () {
       this.loadTree()
     },
+    watch: {
+      /** 不同的源类别要剪不同的子树，换 excludeId 时重新拉树 */
+      excludeId () {
+        this.loadTree()
+      }
+    },
     methods: {
       loadTree () {
         this.loading = true
-        return queryArchiveCategoryTree({ status: 1 }).then(res => {
+        const params = { status: 1 }
+        if (this.excludeId) {
+          params.excludeId = this.excludeId
+        }
+        return queryArchiveCategoryTree(params).then(res => {
           if (res.success) {
             this.nodeIndex = {}
             this.treeData = this.buildTree(res.result || [])

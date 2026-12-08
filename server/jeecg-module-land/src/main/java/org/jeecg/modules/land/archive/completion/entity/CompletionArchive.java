@@ -173,10 +173,21 @@ public class CompletionArchive implements Serializable {
     // 关联档案（扫描件）
     // ==================================================================
 
-    /** 关联档案 → t_archive.id（扫描件本体放 t_archive_file，本表只留指针） */
+    /**
+     * 主扫描件 → t_archive.id（扫描件本体放 t_archive_file）。
+     *
+     * <p>★ 1:N 改造后本列语义收窄为「主扫描件」= 关联表里 {@code is_primary = 1} 的那条；
+     * 全部关联见 {@link #linkedArchives}。列表页「扫描件 = 已挂/未挂」筛选仍读本列。
+     */
     private String archiveId;
 
-    /** 关联档案数（冗余，服务端在关联/取消关联时维护） */
+    /**
+     * 已关联的扫描件份数（冗余，服务端在关联/取消关联时维护）。
+     *
+     * <p>★ 口径已纠正：等于 {@link #linkedArchives} 的长度（只算未删除的档案）。
+     * 改造前它数的是「同配套项目/宗地下的候选档案数」，与界面文案「扫描件 N 份」不符
+     * —— 这正是用户反馈「一个项目多个档案、却只显示/只能关联一个」的困惑来源。
+     */
     private Integer archiveCount;
 
     /** 备注 */
@@ -221,9 +232,22 @@ public class CompletionArchive implements Serializable {
      *
      * <p>优先按 {@link #facilityId} 反查 {@code t_archive}，查不到再按 {@link #crzdbh} 兜底
      * —— 与档案管理模块「先选宗地→再选配套项目」的口径一致。
+     *
+     * <p>★ 这是「本项目相关归档」的<b>候选</b>（挑档案用），不是已关联列表；
+     * 已关联的在 {@link #linkedArchives}。
      */
     @TableField(exist = false)
     private List<org.jeecg.modules.land.archive.completion.vo.RelatedArchiveVO> relatedArchives;
+
+    /**
+     * 已关联的扫描件（详情接口返回，1:N）。
+     *
+     * <p>来源 {@code t_completion_archive_link} JOIN {@code t_archive}（只算未删除的档案），
+     * 主扫描件排在最前（{@code isPrimary = 1}），其 id 同时写在 {@link #archiveId}。
+     * {@link #archiveCount} = 本列表的长度。
+     */
+    @TableField(exist = false)
+    private List<org.jeecg.modules.land.archive.completion.vo.RelatedArchiveVO> linkedArchives;
 
     /**
      * 数字化进度（0~100，非表字段，由数字化状态折算：未数字化 0 / 数字化中 50 / 已数字化 100）。

@@ -107,6 +107,21 @@ public interface DataChangeLogMapper extends BaseMapper<DataChangeLog> {
     @Select("SELECT COUNT(*) FROM t_data_change_log WHERE biz_type = #{bizType} AND biz_id = #{bizId}")
     long countByBiz(@Param("bizType") String bizType, @Param("bizId") String bizId);
 
+    /**
+     * 一批业务对象的变更次数（列表页「变更次数」列用，一页一次）。
+     *
+     * <p>返回列：{@code bizId / num}；没有变更记录的 id 不会出现（调用方按 0 兜底）。
+     * 走 {@code idx_dcl_biz (biz_type, biz_id, create_time)}，一页 10 条走索引即可。
+     */
+    @Select("<script>"
+            + "SELECT biz_id AS bizId, COUNT(*) AS num FROM t_data_change_log "
+            + "WHERE biz_type = #{bizType} AND biz_id IN "
+            + "<foreach collection='bizIds' item='id' open='(' separator=',' close=')'>#{id}</foreach>"
+            + " GROUP BY biz_id"
+            + "</script>")
+    List<Map<String, Object>> selectCountGroupByBiz(@Param("bizType") String bizType,
+                                                    @Param("bizIds") List<String> bizIds);
+
     /** 按导入批次取字段级日志，导出时展开 change_detail，不取业务表最终值。 */
     @Select("SELECT " + COLUMNS + " FROM t_data_change_log "
             + "WHERE change_summary LIKE CONCAT('%', #{batchId}, '%') "

@@ -2,26 +2,35 @@
   <!--
     查询统计 · 大屏子页面（方案 2.3.1（五））
     ===============================================================
-    版式与数据管理/档案管理一致：**左侧二级导航 + 右侧内容区**。
-      二级导航  左侧栏 (30,104) 宽 200，纵向铺到 底-40
-      内容区    left:250 right:30 top:104 bottom:40
+    版式与首页 / 地图管理 / 配套分析管理 / 数据管理一致：**左右下三块抽屉**，
+    中间那片留给地图（查询结果常要「照着地块核编号」，点「定位」后要能看见高亮）。
 
-    四个页签对应高保真 `查询统计.html` 的三个动态面板 + 分级预警（方案 2.3.1（五）D-603）：
+      左抽屉   二级导航（三个页签）       宽 200（160~340），可拖宽、可折叠
+      右抽屉   检索条件 + 分析结果        宽 400（320~620），可拖宽、可折叠
+      底抽屉   结果表                     高 360（240~780），可拖高、可折叠成 47px 底条
+    后两块由各页签通过 QuerySplitLayout 的两个插槽填充（条件 / 结果），
+    本组件只管左导航、两块屏边把手与状态联动 —— 尺寸与折叠态存在
+    components/screen/panelLayout.js（'query'，localStorage 持久化，切页 / 刷新后保持）。
+
+    三个页签对应高保真 `查询统计.html` 的三个动态面板：
       经营性用地查询  condition + 分析结果 + 结果表（点编号看该宗地配套）
       用地配套项目查询 同上，条件换成配套的 14 个环节字段
       查询导出        字段/运算符/值/关系符自由组合 → 查询 或 导出 Excel
-      预警信息查询     筛选条 + 四色统计卡 + 预警结果表（重新计算 / 导出）
 
-    ★ 为什么本页仍保持地图可见（不加 stage-hit、容器 pointer-events: none）：
-      查询结果里常要「照着地块核编号」，把地图挡死就得多切一次页面。
-      与数据管理同一处理：交互由 __nav / __body 两块显式开启。
+    ★★ 2026-12-03：第四个页签「预警信息查询」下线（29 环节停用 → 分级预警一并停用，
+      详见 query/constants.js 的 QUERY_TABS 注释）。预警历史数据仍在库里，未删除。
+
+    ★ 为什么左右都做成抽屉（2026-12-01 用户要求）：
+      改造前是「左侧导航 + 一整块内容区」，条件、指标、结果表纵向叠满，地图
+      被完全盖住 —— 而「定位」正是本页唯一的地图交互，等于看不见自己定位到了哪。
+      改完后中间是地图、右上是条件、下面是结果，与其它四页是同一套版式语言。
 
     ★ 页签 key 与 views/screen/index.vue 的 QUERY_TABS 严格一致
       （漏改白名单的表现是「深链进不去、静默落回默认页签」）。
   -->
-  <div class="query-screen">
-    <!-- ========== 左侧二级导航 ========== -->
-    <nav class="query-screen__nav stage-hit" aria-label="查询统计二级导航">
+  <div class="query-screen" :style="panelStyle">
+    <!-- ========== 左抽屉：二级导航 ========== -->
+    <nav class="query-screen__nav stage-hit" :style="navStyle" aria-label="查询统计二级导航">
       <button
         v-for="tab in tabs"
         :key="tab.key"
@@ -36,7 +45,39 @@
       </button>
     </nav>
 
-    <!-- ========== 内容区 ========== -->
+    <!-- 左导航拖宽条 / 折叠把手（把手必须挂在屏边，不能挂进导航 —— 会一起滑走） -->
+    <screen-resize-bar
+      v-show="!layout.left.collapsed"
+      class="query-screen__nav-resizer stage-hit"
+      orientation="vertical"
+      :value="layout.left.size"
+      :min="layout.left.min"
+      :max="layout.left.max"
+      aria-label="拖动调整左侧页签导航宽度"
+      @input="layout.setSize('left', $event)"
+    />
+    <screen-side-rail
+      side="left"
+      :collapsed="layout.left.collapsed"
+      collapse-text="收起页签导航"
+      expand-text="展开页签导航"
+      @toggle="layout.toggle('left')"
+    />
+
+    <!-- 右抽屉（检索条件）的折叠把手：拖动条在右抽屉自己身上，把手留在屏边 -->
+    <screen-side-rail
+      side="right"
+      :collapsed="layout.right.collapsed"
+      collapse-text="收起检索条件"
+      expand-text="展开检索条件"
+      @toggle="layout.toggle('right')"
+    />
+
+    <!--
+      ========== 内容区 ==========
+      铺满整块画布、自身不接事件（中间那片要做地图），两块面板由页签内部
+      显式开启命中测试。与数据管理页分栏页签的 .is-split 同一处理。
+    -->
     <div class="query-screen__body">
       <!--
         keep-alive：切页签时不销毁面板（列设置、分页、滚动位置都保留）。
@@ -48,7 +89,6 @@
       <keep-alive>
         <stat-query-view v-if="activeTab === 'land'" ref="landPanel" key="land" data-type="land" />
         <stat-query-view v-else-if="activeTab === 'facility'" ref="facilityPanel" key="facility" data-type="facility" />
-        <warning-query-view v-else-if="activeTab === 'warning'" ref="warningPanel" key="warning" />
         <advanced-query-view v-else ref="advancedPanel" key="advanced" />
       </keep-alive>
     </div>
@@ -56,21 +96,25 @@
 </template>
 
 <script>
-import { ScreenIcon } from '@/components/screen'
+import {
+  ScreenIcon,
+  ScreenResizeBar,
+  ScreenSideRail,
+  panelSlideDistance,
+  usePanelLayout
+} from '@/components/screen'
 import { QUERY_TABS } from './constants'
 import StatQueryView from './modules/StatQueryView.vue'
 import AdvancedQueryView from './modules/AdvancedQueryView.vue'
-import WarningQueryView from './modules/WarningQueryView.vue'
 
 /** 页签 key → 是否合法（供深链校验，与 QUERY_TABS 同源） */
 const TAB_KEYS = QUERY_TABS.map((tab) => tab.key)
 
-/** 页签 key → 面板 ref 名（四个面板互斥渲染，同一时刻只有一个 ref 可用） */
+/** 页签 key → 面板 ref 名（三个面板互斥渲染，同一时刻只有一个 ref 可用） */
 const PANEL_REFS = {
   land: 'landPanel',
   facility: 'facilityPanel',
-  advanced: 'advancedPanel',
-  warning: 'warningPanel'
+  advanced: 'advancedPanel'
 }
 
 /**
@@ -100,13 +144,18 @@ function readDrillQuery (query) {
 
 export default {
   name: 'QueryScreen',
-  components: { AdvancedQueryView, ScreenIcon, StatQueryView, WarningQueryView },
+  components: { AdvancedQueryView, ScreenIcon, ScreenResizeBar, ScreenSideRail, StatQueryView },
   props: {
     /** 初始页签，支持 /screen/query?tab=facility 深链 */
     defaultTab: { type: String, default: 'land' }
   },
   data () {
     return {
+      /**
+       * 三块抽屉的尺寸与折叠状态（左导航在这里、右抽屉与底抽屉在
+       * QuerySplitLayout 里读同一份单例；底抽屉的左右内缩要用左导航宽度）。
+       */
+      layout: usePanelLayout('query'),
       activeTab: TAB_KEYS.indexOf(this.defaultTab) > -1 ? this.defaultTab : 'land',
       tabs: QUERY_TABS,
       /**
@@ -116,6 +165,18 @@ export default {
        *   keep-alive 缓存、条件还留在里面）才需要清。
        */
       visitedTabs: {}
+    }
+  },
+  computed: {
+    /** 左导航宽度写成 CSS 变量：导航与拖动条位置读同一份值，不各写一遍 */
+    panelStyle () {
+      return { '--query-nav-w': `${this.layout.left.size}px` }
+    },
+
+    /** 左导航折叠位移：整块向左滑出屏幕（导航宽 + 屏边 30） */
+    navStyle () {
+      if (!this.layout.left.collapsed) return null
+      return { transform: `translateX(-${panelSlideDistance(this.layout, 'left')}px)` }
     }
   },
   watch: {
@@ -172,7 +233,7 @@ export default {
      * 进入某个页签时的统一处理（清单 P2-01 第 1~3 条）。
      *
      * 三条分支：
-     *   ① 路由带业务条件（明确下钻）→ 交给面板 applyDrill 注入，随后把
+     *   ① 路由带业务条件（明确定位下钻）→ 交给面板 applyDrill 注入，随后把
      *      地址栏里的下钻参数清掉，避免刷新 / 再切页签时旧条件又被注一次；
      *   ② 首次进入该页签 → 什么都不做（面板刚创建，条件本来就是空的）；
      *   ③ 再次进入（面板从 keep-alive 缓存里回来）→ 调 resetFilters()：
@@ -259,25 +320,39 @@ export default {
 .query-screen {
   position: absolute;
   inset: 0;
-  /* 画布整体 pointer-events: none，交互由 __nav / __body 显式开启（README 踩坑 3） */
+  /* 画布整体 pointer-events: none，交互由 __nav / __body 里的面板显式开启（README 踩坑 3） */
 
+  /* ---------------- 左抽屉：二级导航 ---------------- */
   &__nav {
     position: absolute;
     left: 30px;
     top: 104px;
-    bottom: 40px;
-    width: 200px;
+    // 与右抽屉齐平（bottom:50），整页三块底沿一条线
+    bottom: 50px;
+    // 宽度可拖（160~340），由页面根的 --query-nav-w 下发
+    width: var(--query-nav-w, 200px);
     box-sizing: border-box;
     display: flex;
     flex-direction: column;
     gap: 4px;
     padding: 10px;
     pointer-events: auto;
+    // 折叠 = 整体向左滑出屏幕（位移在 navStyle 里，= 导航宽 + 30）
+    transition: transform var(--screen-duration-slow) var(--screen-ease);
     // ⚠ 不加 backdrop-filter：整列一大片，无硬件加速时会让滚动掉帧（见 screen-mixins.less）
     background: var(--screen-panel-bg);
     border: 1px solid var(--screen-border);
     border-radius: var(--screen-radius);
     box-shadow: var(--screen-shadow), var(--screen-shadow-inset);
+  }
+
+  /* 左导航拖宽条：贴导航内侧竖边；折叠时藏掉（滑出屏幕的条没有意义） */
+  &__nav-resizer {
+    position: absolute;
+    top: 104px;
+    bottom: 50px;
+    left: calc(30px + var(--query-nav-w, 200px) - 6px);
+    z-index: 4;
   }
 
   &__nav-item {
@@ -345,22 +420,17 @@ export default {
     color: var(--screen-text-mute);
   }
 
+  /*
+   * ---------------- 内容区 ----------------
+   * inset: 0 + pointer-events: none：页签自己按设计稿坐标摆右抽屉与底抽屉
+   * （见 QuerySplitLayout），中间那片留给地图。★ 这里绝不能开 auto ——
+   * 铺满画布的容器开 auto 就是「看得见地图却点不到、拖不动」的成因
+   * （AGENTS §3.6 第 4 条，本项目已踩过三次）。
+   */
   &__body {
     position: absolute;
-    // 30(左边距) + 200(侧栏) + 20(间距)
-    left: 250px;
-    right: 30px;
-    top: 104px;
-    bottom: 40px;
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    pointer-events: auto;
-
-    > * {
-      flex: 1 1 0;
-      min-height: 0;
-    }
+    inset: 0;
+    pointer-events: none;
   }
 }
 </style>

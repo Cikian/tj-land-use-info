@@ -1,5 +1,19 @@
 <template>
   <!--
+    ★★★ 已停用（2026-12-03，业务决定「整套 29 环节停用」）★★★
+    本组件**当前没有任何页面引用**：配套详情的「配套流程」页签已下线，
+    环节的填报、进度/逾期展示以及依赖它的分级预警一并停用。
+    业务口径：配套信息按单位统一收表填报，现场不会「完成一个环节报一次」，
+    也报不出每环节的起止时间，逐环节表单只是额外负担。
+
+    ⚠ 文件与后端接口、数据都**保留未删**（`t_process_configuration` /
+      `t_facility_process` 与历史进度仍在库里），将来业务要恢复环节时：
+      ① 把本组件重新挂回 FacilityDetailModal 的一个页签；
+      ② 恢复 `FacilityDetailModal` 的 process 页签、`FacilityTable` 的进度列、
+         `query/constants.js` 的 warning 页签与 `views/screen/index.vue` 的 QUERY_TABS；
+      ③ 同步恢复管理端 `FacilityEntry.vue` 的环节两列与第三步。
+      下面这些原有能力与设计说明**保持原样**，恢复时不必重写逻辑。
+
     ProcessTreePanel 29 环节进度树（六大阶段 × 各事项）
     --------------------------------
     这是「配套地块数据录入」的**旗舰视图**，也是后端 `FacilityProcessTreeVO`

@@ -176,6 +176,57 @@ public class RoadAcceptanceLedgerDataTest extends LandIntegrationTestBase {
     }
 
     @Test
+    public void materialConflictFilterCoversEveryHandedOverRowMissingVouchers() {
+        // ★ 整改 1118 P1-06「识别到未归集的档案不全」的可执行护栏。
+        //   口径：状态「已移交」，但道路工程移交单 / 养护协议 / 移交文件至少缺一类。
+        //   此前这条判定只在前端行内小字里，识别范围 = 当前页；现在必须覆盖全库。
+        LedgerQueryDTO handover = new LedgerQueryDTO();
+        handover.setMaterialConflict("handover");
+        handover.setPageSize(500);
+        IPage<RoadAcceptanceLedger> page = ledgerService.queryPage(handover);
+
+        // ① 筛出来的每一行都确实是「已移交 + 缺移交凭证」
+        for (RoadAcceptanceLedger row : page.getRecords()) {
+            assertEquals(LedgerStatus.HANDED_OVER.getValue(), row.getStatus(),
+                    "该条件只能命中「已移交」的台账：" + row.getLedgerNo());
+            boolean missingVoucher = !Integer.valueOf(1).equals(row.getHasDlyjd())
+                    || !Integer.valueOf(1).equals(row.getHasYhxy())
+                    || !Integer.valueOf(1).equals(row.getHasYjwj());
+            assertTrue(missingVoucher, "筛出的行移交凭证是齐的，不该命中：" + row.getLedgerNo());
+        }
+
+        // ② 统计里的条数与列表筛出来的条数必须一致（同一个判定，只是两条查询路径）
+        LedgerStatVO all = ledgerService.queryStat(new LedgerQueryDTO());
+        assertEquals(page.getTotal(), all.getHandoverMissingCount(),
+                "「已移交缺移交凭证」的统计条数与列表筛出的条数不一致");
+
+        // ③ 它只能是「已移交」的子集（口径自洽，不会把别的状态算进来）
+        LedgerQueryDTO handedOver = new LedgerQueryDTO();
+        handedOver.setStatus(LedgerStatus.HANDED_OVER.getValue());
+        handedOver.setPageSize(500);
+        assertTrue(all.getHandoverMissingCount() <= ledgerService.queryPage(handedOver).getTotal());
+
+        // ④ 「任一矛盾」口径必须覆盖「已移交缺凭证」口径
+        LedgerQueryDTO any = new LedgerQueryDTO();
+        any.setMaterialConflict("any");
+        any.setPageSize(500);
+        assertTrue(ledgerService.queryPage(any).getTotal() >= page.getTotal());
+        assertEquals(ledgerService.queryPage(any).getTotal(),
+                all.getHandoverMissingCount() + all.getAcceptanceMissingCount(),
+                "any 口径 = 两类矛盾之和");
+
+        // ⑤ 非法取值必须显式报错（不能静默变成「一条都没有」——那正是识别不全的假象）
+        LedgerQueryDTO bad = new LedgerQueryDTO();
+        bad.setMaterialConflict("handoverMissing");
+        try {
+            ledgerService.queryPage(bad);
+            fail("非法的状态资料矛盾取值必须被拒绝");
+        } catch (JeecgBootException e) {
+            assertTrue(e.getMessage().contains("不合法"));
+        }
+    }
+
+    @Test
     public void statGroupsAreConsistentWithQueryScope() {
         LedgerQueryDTO query = new LedgerQueryDTO();
         LedgerStatVO stat = ledgerService.queryStat(query);
@@ -423,6 +474,34 @@ public class RoadAcceptanceLedgerDataTest extends LandIntegrationTestBase {
         // 取消关联：archive_id 必须真的被写成 NULL
         ledgerService.unlinkArchive(id);
         assertNull(ledgerService.queryDetail(id).getArchiveId(), "取消关联后 archive_id 必须为 NULL");
+    }
+
+    @Test
+    public void detailRelatedArchivesAreNotTruncatedToZero() {
+        // ★ 回归护栏：详情接口用「limit = 0 = 不限量」。
+        //   若 Mapper 把 0 拼成 `LIMIT 0`，SQL 合法但一行都不返回 ——
+        //   台账详情会「一张档案都识别不到」，正是用户反馈的「识别到的档案不全」。
+        List<RelatedArchiveVO> candidates = ledgerService.queryArchivesForPick(null, null, null, 5);
+        if (candidates == null || candidates.isEmpty()) {
+            System.out.println("[跳过] 库里没有档案数据，无法验证详情关联档案");
+            return;
+        }
+        RelatedArchiveVO archive = candidates.get(0);
+
+        LedgerSaveDTO dto = new LedgerSaveDTO();
+        dto.setLedgerNo(TEST_LEDGER_NO_PREFIX + "0003");
+        dto.setRoadName("集成测试道路-详情关联档案（可删）");
+        dto.setFacilityId(archive.getFacilityId());
+        dto.setCrzdbh(archive.getCrzdbh());
+        String id = ledgerService.createLedger(dto);
+
+        List<RelatedArchiveVO> related = ledgerService.queryDetail(id).getRelatedArchives();
+        assertNotNull(related);
+        assertFalse(related.isEmpty(), "详情接口的关联档案被 LIMIT 0 查空了（0 必须等于不限量）");
+        assertTrue(related.stream().anyMatch(item -> archive.getId().equals(item.getId())),
+                "刚建的台账必须能识别到同配套项目/宗地下的那份档案");
+        // 不限量：条数应等于「按同一归属条件」的档案总数（不再被默认 50 条截断）
+        assertEquals(ledgerService.queryRelatedArchives(id, 0).size(), related.size());
     }
 
     // ==================================================================

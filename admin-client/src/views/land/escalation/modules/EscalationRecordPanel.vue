@@ -1,11 +1,5 @@
 <template>
   <div class="record-panel">
-    <!-- 顶部说明：既满足验收措辞，又不会让用户误以为系统会推进流程 -->
-    <div class="record-panel__notice">
-      <a-icon type="info-circle" />
-      <span>流程在线下办理，此处仅登记论证结论与审核意见（登记只追加、不修改历史记录）。</span>
-    </div>
-
     <a-form-model ref="form" :model="form" :label-col="labelCol" :wrapper-col="wrapperCol">
       <a-form-model-item label="记录类型">
         <a-select v-model="form.recordType" style="width: 100%">
@@ -36,9 +30,6 @@
             :type="form.action === phrase ? 'primary' : 'default'"
             @click="applyPhrase(phrase)">{{ phrase }}</a-button>
         </div>
-        <div class="record-panel__tip">
-          点击短语回填到意见框（结论短语记为「{{ form.action || '未选择' }}」），回填后可继续编辑
-        </div>
       </a-form-model-item>
 
       <a-form-model-item label="附件">
@@ -55,7 +46,7 @@
             <a-button icon="paper-clip" :loading="uploading">上传附件</a-button>
           </a-upload>
           <span class="record-panel__hint">
-            {{ allowedExtText }}，单文件不超过 {{ maxSizeMb }}MB
+            {{ allowedExtText }}，≤{{ maxSizeMb }}MB
           </span>
         </div>
         <ul v-if="attachments.length" class="record-panel__files">
@@ -73,9 +64,7 @@
         <a-select v-model="targetStatus" :disabled="!syncStatus" size="small" class="record-panel__status">
           <a-select-option v-for="item in statusOptions" :key="item" :value="item">{{ item }}</a-select-option>
         </a-select>
-        <div class="record-panel__tip">
-          当前办理状态：<b>{{ currentStatus || '未办理' }}</b>；默认不勾选 —— 登记意见不会自动改办理状态（保持「系统只存不推」的口径）
-        </div>
+        <span class="record-panel__current">当前 {{ currentStatus || '未办理' }}</span>
       </a-form-model-item>
 
       <a-form-model-item :wrapper-col="{ span: 24 }" class="record-panel__submit">
@@ -319,20 +308,6 @@
   @text-weak: #94a3b8;
 
   .record-panel {
-    &__notice {
-      display: flex;
-      align-items: flex-start;
-      gap: 6px;
-      padding: 10px 12px;
-      margin-bottom: 14px;
-      font-size: 12px;
-      line-height: 18px;
-      color: #92400e;
-      background: #fffbeb;
-      border: 1px solid #fde68a;
-      border-radius: 6px;
-    }
-
     &__opinion {
       position: relative;
     }
@@ -359,10 +334,9 @@
       }
     }
 
-    &__tip {
-      margin-top: 6px;
+    &__current {
+      margin-left: 10px;
       font-size: 12px;
-      line-height: 18px;
       color: @text-weak;
     }
 

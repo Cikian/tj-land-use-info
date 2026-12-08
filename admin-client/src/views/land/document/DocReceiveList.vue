@@ -152,11 +152,9 @@
           <span v-else class="doc-table__muted">—</span>
         </template>
         <template slot="archiveFlag" slot-scope="text, record">
-          <!-- 归档情况按**档案真实状态**显示：无附件时档案是「归档中」，不能因 archiveId 有值就写成已归档 -->
+          <!-- 归档情况按「公文是否已归入案卷」显示，口径见 document/constants.js（案卷自身的未归档/审核中不改这个结论） -->
           <a v-if="text" @click="handleOpenArchive(record)">
-            <a-tag :color="record.archiveStatus === '已归档' || !record.archiveStatus ? 'green' : 'blue'">
-              {{ record.archiveStatus || '已归档' }}
-            </a-tag>
+            <a-tag :color="docArchiveColor(record)">{{ docArchiveText(record) }}</a-tag>
           </a>
           <span v-else class="doc-table__muted">未归档</span>
         </template>
@@ -202,6 +200,7 @@
   import {
     queryDocReceiveList, deleteDocReceive, queryDocReceiveStat, queryDocReceiveById
   } from '@/api/land/document'
+  import { docArchiveText, docArchiveColor } from './constants'
 
   /**
    * 收文管理（方案 2.3.2 第 9 项）
@@ -286,6 +285,9 @@
       this.loadStat()
     },
     methods: {
+      /** 归档标签文案 / 颜色：口径在 document/constants.js（列表、详情、流转弹窗共用） */
+      docArchiveText,
+      docArchiveColor,
       buildEmptyQuery () {
         return {
           docNo: '',

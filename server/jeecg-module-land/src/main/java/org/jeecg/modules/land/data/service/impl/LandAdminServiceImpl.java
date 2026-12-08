@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang.StringUtils;
 import org.jeecg.common.exception.JeecgBootException;
+import org.jeecg.modules.land.data.attachment.service.ILandAttachmentService;
 import org.jeecg.modules.land.data.dto.LandAdminQueryDTO;
 import org.jeecg.modules.land.data.dto.LandGeoOverviewVO;
 import org.jeecg.modules.land.data.dto.LandSaveDTO;
@@ -29,6 +30,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -80,6 +82,15 @@ public class LandAdminServiceImpl extends ServiceImpl<LandMapper, Land> implemen
 
     @Autowired
     private DataRecycleMapper recycleMapper;
+
+    /**
+     * 附件数聚合复用附件服务的批量计数（{@code countByBiz} 已做 bizType 白名单校验与
+     * Long 转换，不必在这里重写一份分组 SQL）。
+     *
+     * <p>★ 依赖方向是单向的（附件服务不引用本类），不会形成循环依赖。
+     */
+    @Autowired
+    private ILandAttachmentService attachmentService;
 
     @Autowired
     private DataChangeLogMapper changeLogMapper;
@@ -288,7 +299,11 @@ public class LandAdminServiceImpl extends ServiceImpl<LandMapper, Land> implemen
         int pageNo = condition.getPageNo() == null || condition.getPageNo() < 1 ? 1 : condition.getPageNo();
         int pageSize = condition.getPageSize() == null || condition.getPageSize() < 1
                 ? 10 : Math.min(condition.getPageSize(), MAX_PAGE_SIZE);
-        return page(new Page<>(pageNo, pageSize), wrapper);
+        IPage<Land> page = page(new Page<>(pageNo, pageSize), wrapper);
+        // 列表要显示「配套数 / 附件数 / 变更次数」三列：这三个值都不在 t_land 里，
+        // 按当前页批量补（见 fillListCounts 的性能说明）
+        fillListCounts(page.getRecords());
+        return page;
     }
 
     @Override
@@ -296,7 +311,109 @@ public class LandAdminServiceImpl extends ServiceImpl<LandMapper, Land> implemen
         if (StringUtils.isBlank(id)) {
             return null;
         }
-        return getById(id);
+        Land land = getById(id);
+        if (land != null) {
+            fillListCounts(Collections.singletonList(land));
+        }
+        return land;
+    }
+
+    /**
+     * 给列表行补三个聚合值：配套数 / 附件数 / 变更次数。
+     *
+     * <p><b>★ 为什么由后端补、且一次只查三次</b>：
+     * 这三个数字都不在 {@code t_land} 里（配套在 {@code t_supporting_facilities}、
+     * 附件在 {@code t_land_attachment}、变更在 {@code t_data_change_log}）。
+     * 如果让前端逐行去查，一页 10 条就是 30 个请求；而且「按 crzdbh 分组的配套数」
+     * 前端根本批量拿不到。这里按当前页的 id / crzdbh 各做一次分组查询，
+     * 一页恒定 3 次往返，与页大小无关。
+     *
+     * <p><b>★ 为什么查不到就写 0，而不是留 null</b>：
+     * 前端要靠 null / 0 区分「还没查」与「确实没有」——
+     * 列表接口既然已经把三个数都算出来了，那查不到就是 0（这宗地确实没有配套 / 附件 / 变更），
+     * 留 null 会让表格又退回一片「—」，等于这次修复没生效。
+     * 真正的 0 也确实有意义：数据管理页最常看的就是「哪块地还没有配套」。
+     *
+     * <p>失败不抛：聚合列只是列表的辅助信息，查不出来不该让整页数据加载失败
+     * （三个 count 各自 try/catch，异常时该列按 0 处理并记一条 debug 日志）。
+     */
+    private void fillListCounts(List<Land> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return;
+        }
+        List<String> ids = new ArrayList<>(rows.size());
+        List<String> codes = new ArrayList<>(rows.size());
+        for (Land row : rows) {
+            if (row == null) {
+                continue;
+            }
+            if (StringUtils.isNotBlank(row.getId())) {
+                ids.add(row.getId());
+            }
+            if (StringUtils.isNotBlank(row.getCrzdbh())) {
+                codes.add(row.getCrzdbh());
+            }
+        }
+
+        // ① 配套数：按 crzdbh 分组（配套表的业务关联键是编号，不是宗地主键）
+        Map<String, Integer> facilityCounts = new HashMap<>();
+        if (!codes.isEmpty()) {
+            try {
+                for (Map<String, Object> item : landMapper.selectFacilityCountByCodes(codes)) {
+                    Object code = item.get("crzdbh");
+                    if (code != null) {
+                        facilityCounts.put(String.valueOf(code), toInt(item.get("num")));
+                    }
+                }
+            } catch (Exception e) {
+                log.debug("列表「配套数」统计失败，按 0 显示：{}", e.getMessage());
+            }
+        }
+
+        // ② 附件数 / ③ 变更次数：都按业务主键（t_land.id）分组
+        Map<String, Long> attachmentCounts = Collections.emptyMap();
+        Map<String, Integer> changeCounts = new HashMap<>();
+        if (!ids.isEmpty()) {
+            try {
+                attachmentCounts = attachmentService.countByBiz(DataSupport.BIZ_LAND, ids);
+            } catch (Exception e) {
+                log.debug("列表「附件数」统计失败，按 0 显示：{}", e.getMessage());
+            }
+            try {
+                for (Map<String, Object> item : changeLogMapper.selectCountGroupByBiz(DataSupport.BIZ_LAND, ids)) {
+                    Object bizId = item.get("bizId");
+                    if (bizId != null) {
+                        changeCounts.put(String.valueOf(bizId), toInt(item.get("num")));
+                    }
+                }
+            } catch (Exception e) {
+                log.debug("列表「变更次数」统计失败，按 0 显示：{}", e.getMessage());
+            }
+        }
+
+        for (Land row : rows) {
+            if (row == null) {
+                continue;
+            }
+            Integer facilityCount = row.getCrzdbh() == null ? null : facilityCounts.get(row.getCrzdbh());
+            Long attachmentCount = row.getId() == null ? null : attachmentCounts.get(row.getId());
+            Integer changeCount = row.getId() == null ? null : changeCounts.get(row.getId());
+            row.setFacilityCount(facilityCount == null ? 0 : facilityCount);
+            row.setAttachmentCount(attachmentCount == null ? 0 : attachmentCount.intValue());
+            row.setChangeCount(changeCount == null ? 0 : changeCount);
+        }
+    }
+
+    /** COUNT 结果转 int（MySQL 的 COUNT 回来是 Long / BigInteger，驱动不同类不同） */
+    private static int toInt(Object value) {
+        if (value instanceof Number) {
+            return ((Number) value).intValue();
+        }
+        try {
+            return Integer.parseInt(String.valueOf(value));
+        } catch (Exception e) {
+            return 0;
+        }
     }
 
     @Override

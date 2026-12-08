@@ -149,7 +149,8 @@
         </template>
 
         <template #archiveFlag="{ row }">
-          <!-- 以档案真实状态为准：无附件时档案是「归档中」，不显示成「已归档」 -->
+          <!-- 归档情况按「公文是否已归入案卷」显示（口径见 constants.js 的 docArchiveText）：
+               案卷自身的未归档 / 审核中 不改这个结论；只有空卷（归档中）才显示「归档中」 -->
           <screen-tag :tone="archiveTone(row)" size="sm">{{ archiveText(row) }}</screen-tag>
         </template>
 
@@ -231,11 +232,10 @@
           有 {{ lostFileCount }} 个文件未落库，请检查后端日志 / 磁盘（归档已写入的部分不会回滚）
         </p>
         <p
-          v-if="archiveResult.archiveStatus && archiveResult.archiveStatus !== '已归档'"
+          v-if="archiveStatusHint"
           class="doc-send__archive-line is-warn"
         >
-          档案当前状态为「{{ archiveResult.archiveStatus }}」：该发文没有附件，
-          需在档案维护里补传扫描件后才会变成「已归档」。
+          {{ archiveStatusHint }}
         </p>
       </div>
     </screen-modal>
@@ -273,7 +273,9 @@ import {
   SECRET_LEVELS,
   toOptions,
   compactQuery,
-  defaultPagination
+  defaultPagination,
+  docArchiveText,
+  docArchiveTone
 } from '../../constants'
 
 function buildEmptyQuery () {
@@ -381,6 +383,28 @@ export default {
     lostFileCount () {
       const result = this.archiveResult
       return Math.max(Number(result.convertedFileCount || 0) - Number(result.savedFileCount || 0), 0)
+    },
+    /**
+     * 归档结果里「案卷还没成为已归档件」的说明。
+     *
+     * ★ 不能再用「该发文没有附件」一句话下结论：复用同项目案卷时旧卷状态不会被改写
+     *   （ArchiveServiceImpl#appendFiles），所以「卷状态 = 未归档 / 归档中」既可能是
+     *   本次没有附件，也可能是这个卷本来就还没归档 —— 按本次真实落库行数分开说，
+     *   否则会出现「明明归入了 2 个文件，弹窗却说没有附件」的自相矛盾。
+     */
+    archiveStatusHint () {
+      const result = this.archiveResult || {}
+      const status = result.archiveStatus
+      if (!status || status === '已归档') {
+        return ''
+      }
+      const saved = Number(result.savedFileCount || 0)
+      if (saved > 0) {
+        return `案卷当前状态为「${status}」：本次归档已归入 ${saved} 个卷内文件，` +
+          '但案卷本身还没标记为「已归档」，需到「档案管理 → 档案维护」确认并变更状态。'
+      }
+      return `案卷当前状态为「${status}」：该发文没有附件，卷内暂无文件，` +
+        '需在档案维护里补传扫描件并变更状态。'
     }
   },
   created () {
@@ -499,16 +523,9 @@ export default {
     handleAdd () {
       this.$refs.formModal.showAdd()
     },
-    /** 归档情况文案：以档案真实状态为准（archiveStatus 由后端随列表带出） */
-    archiveText (row) {
-      if (!row || !row.archiveId) return '未归档'
-      return row.archiveStatus || '已归档'
-    },
-    archiveTone (row) {
-      if (!row || !row.archiveId) return 'muted'
-      if (!row.archiveStatus || row.archiveStatus === '已归档') return 'success'
-      return 'info'
-    },
+    /** 归档情况：口径见 constants.js 的 docArchiveText（公文是否已归入案卷，不是案卷进度） */
+    archiveText: docArchiveText,
+    archiveTone: docArchiveTone,
     handleEdit (record) {
       if (!record || !record.id) return
       if (record.archiveId) {

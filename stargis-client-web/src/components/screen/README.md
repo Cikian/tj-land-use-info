@@ -384,6 +384,28 @@ handleLogout () {
 
     > 排查历史问题时的经验：`window.__buttonAuthDebug()` / `utils/buttonAuth.js`
     > 是早期为解决该问题临时加的机制，已随本次「移除业务鉴权」一并删除。
+14. **`ScreenSelect` 的 `change` 第二个参数是「整个选项对象」，不是选项里的 `raw` 字段**。
+    `normalizedOptions` 会把调用方给的每个选项包一层
+    （`{ value, label, disabled, raw: item, index }`），`handleSelect` 抛的是
+    `$emit('change', option.value, option.raw)` —— 所以第二参数 = 调用方的那个选项对象。
+    - 选项是**扁平的**（`{ value, label, ptxmmc, crzdbh }`）时，`raw.ptxmmc` 正好能读，
+      这类写法（`EscalationFormModal#handleFacilityChange`）是对的；
+    - 选项把业务行嵌在 `raw` 上（`{ value: row.id, label, raw: row }`）时，
+      `raw.crzdbh` 永远是 `undefined`，必须走 `raw.raw.crzdbh`，或干脆按 `value`
+      回查自己的 `options`（`AttachmentUploadModal#rowOfOption` 的做法）。
+    ★ 2026-11-30 的「大屏端环节进度无法上传」就是踩了这一条：级联第一跳
+    「宗地 → 配套」读 `raw.crzdbh` 读到 `undefined`，配套候选一次都没去拉，
+    下拉永远空白 → 选不到环节 → 传不了文件。同一处还让归属名称变成空串 / `" / "`，
+    而它是附件的 `bizKey`（列表里「这条挂在哪」的那一列）。
+    新增带 `raw` 的选项时，**先确认调用方读的是哪一层**。
+15. **级联下拉（宗地 → 配套 → 环节）必须带竞态守卫**。每一跳都是「先清空、再异步拉」，
+    用户连点两个上级时，**前一次请求的响应可能后到**，把后一次的结果覆盖掉 ——
+    表现正是「有时候选了宗地，配套下拉却是空的」（或者列出来的其实是上一个宗地的配套）。
+    做法见 `AttachmentUploadModal` 的 `beginRequest / isLatest / invalidateRequests`：
+    每路候选一个递增序号，只有最后一次的响应被采纳（连错误提示一起丢）；
+    打开弹窗、换归属类型时把序号整体推进一格，作废所有在飞的请求。
+    ⚠ 同类页面还有没加守卫的：`FacilityFormModal#loadLandOptions` 只有 300ms 防抖，
+    快速改关键字时下拉可能是上一次关键字的结果。改那块时顺手补上。
 
 ---
 
@@ -632,14 +654,15 @@ Esc /「完成」都只收上一层、正文无横向溢出、只读标志位格
 
 ---
 
-## 6.4 三块面板：拖宽 / 拖高 + 折叠（2026-11 新增，2026-11-13 补数据管理与蒙版联动）
+## 6.4 三块面板：拖宽 / 拖高 + 折叠（2026-11 新增，2026-11-13 补数据管理与蒙版联动，2026-12-01 补查询统计）
 
 需求：大屏上「左 / 右 / 下」三块面板都要能拖动改变宽度（左右）或高度（下方），
 并且都能像首页左右面板那样折叠隐藏；**左右与下方的氛围蒙版要跟面板一起伸缩 / 折叠**
-（原先面板收起了、黑色遮罩还留在原处）。覆盖四个页面：
+（原先面板收起了、黑色遮罩还留在原处）。覆盖五个页面：
 首页（`home/`）、地图管理（`map/`）、配套分析管理（`analysis/`）——
-这三页的面板各自是独立组件；**数据管理**（`data/`）的左二级导航 / 右检索列 /
-底部列表是页面内部的三块，也接同一套状态（左/右可拖宽、可折叠，列表沿用原有的拖高）。
+这三页的面板各自是独立组件；**数据管理**（`data/`）与**查询统计**（`query/`）
+的左二级导航 / 右列 / 底部列表是三块都嵌在页面内部的（查询统计的右列是
+「检索条件 + 分析结果」，见 `query/modules/QuerySplitLayout.vue`），同样接这套状态。
 尺寸与折叠状态**永久记住**（localStorage），切页 / 刷新后保持。
 
 ### 共用四件套
@@ -649,7 +672,7 @@ Esc /「完成」都只收上一层、正文无横向溢出、只读标志位格
 | `panelLayout.js` | 四个页面共用的状态：`left/right/bottom` 的 `size`（画布像素）、`min/max`、`collapsed`；localStorage 持久化 + 夹紧校验 |
 | `ScreenResizeBar.vue` | 拖动条本体：`orientation="vertical"` 改宽、默认横向改高；`reverse` 给右面板（往左拖 = 变宽）；负责除以画布缩放 k |
 | `ScreenSideRail.vue` | 屏边轨道：折叠把手（+ 可选竖排小页签）。**必须挂在屏幕边缘、不能挂进面板**，否则面板滑走后把手一起滑走 |
-| `ScreenBottomDock.vue` | 底部属性表面板（可拖高 + 可折叠 + 空态占位），给地图管理 / 配套分析管理用；首页沿用 `HomeAttrPanel` |
+| `ScreenBottomDock.vue` | 底部属性表面板（可拖高 + 可折叠 + 空态占位），给地图管理 / 配套分析管理用；首页沿用 `HomeAttrPanel`；查询统计把「分析结果」指标条挂在它的 `title-extra` 插槽（标题行右侧，不占表格高度） |
 
 ### panelLayout 用法（三页一致）
 
@@ -658,7 +681,7 @@ import { usePanelLayout, panelInset, panelSlideDistance } from '@/components/scr
 
 export default {
   data () {
-    return { layout: usePanelLayout('map') } // 'home' | 'map' | 'analysis' | 'data'
+    return { layout: usePanelLayout('map') } // 'home' | 'map' | 'analysis' | 'data' | 'query'
   },
   computed: {
     // 下方面板左右内缩：该侧展开 = 面板宽 + 60，折叠 = 30（与首页 460→30 同口径）
@@ -681,7 +704,7 @@ export default {
 - 存储 key 带版本（`screen-panel-layout-v1`）；改结构时换 key 让旧值自然失效。
   读取时逐项夹到 `[min, max]`，手改 localStorage 也不会把面板撑爆/缩没。
 
-### 四个页面的接线约定
+### 五个页面的接线约定
 
 **左右面板宽度用 CSS 变量下发，不逐层传 prop**：页面根节点把宽度写成
 `--panel-left-w` / `--panel-right-w`，面板的 CSS 用 `width: var(--panel-left-w, 400px)`。
@@ -705,12 +728,49 @@ CSS 自定义属性会自然继承进子组件（scoped 也拦不住），所以
   列表右偏移随之从「检索列宽 + 50」收到 30；
 - 数据管理的下方面板**只拖高、不折叠**（没有设计收起条），`bottom.collapsed` 恒为 false。
 
+**查询统计页**（2026-12-01，三块也在页面内部，但右列是一整块条件面板）：
+- `query/index.vue` 只管**左抽屉**（页签导航）与**两块屏边把手**：下发
+  `--query-nav-w`，导航与拖宽条都读它；`.query-screen__body` 是 `inset: 0` +
+  `pointer-events: none`（中间那片留给地图，点「定位」要能看见地块高亮）；
+- **右抽屉 + 底抽屉**收口在 `query/modules/QuerySplitLayout.vue`：两个具名插槽
+  （`condition` / `result`）+ 一个 `dock-extra`（转成 `ScreenBottomDock` 的
+  `title-extra`，用来挂「分析结果」指标条）。页面里四个页签只提供内容，不各写一套排版；
+  右抽屉宽度 `--query-right-w`、**上下沿写死**（`top:104` / `bottom:50`，与左导航齐平，
+  同首页 / 地图管理 / 配套分析管理的侧面板口径），折叠位移用
+  `panelSlideDistance`；拖宽条贴抽屉左缘（`reverse`）；
+  ★ 它有**固定**上下沿，**不要**让它跟着底抽屉高度算 —— 那样拖高底抽屉会把右抽屉
+  一起压矮（2026-12-02 用户实测的严重 bug）。三块之所以不打架，靠的是底抽屉的
+  `panelInset` 左右内缩（left:260 / right:460），压根不需要垂直方向让位。
+- **右抽屉只放检索条件**，指标条与结果表一起放在底抽屉：两块在 606 高的右抽屉里
+  抢高度时，条件区被压到只剩一个字段（2026-12-01 用户实测）；
+- 底抽屉用 `ScreenBottomDock` + `keep-content`，并在布局组件里用
+  `/deep/ .screen-bottom-dock__body` 把它的「居中 + 内边距」内容区改成满幅
+  （它原本是给空态占位设计的）；结果面板传 `plain` 去掉自己的玻璃底与描边，
+  否则抽屉底图 + 面板边框是双层描边；结果面板**不要再写 title** —— 抽屉标题栏
+  已经写了「查询结果 / 配套查询结果」，面板再写一遍就是同一行字出现两次。
+- ★ **结果面板必须自己铺满槽位**（2026-12-02 踩坑）：尺寸**不能**由布局组件用
+  `&__slot > *` 这类选择器去管 —— 插槽内容是页签组件编译出来的 vnode，
+  **不带布局组件的 `data-v`**，那条规则永远是死规则（编译成
+  `.slot > [data-v-布局组件]`，匹配 0 个元素，控制台无任何提示）。
+  正确写法是面板的**根节点自己**声明（根节点的 class 写在组件自己的模板里，`data-v`
+  一定在身上）：
+
+```less
+/* QueryResultPanel.vue / WarningResultPanel.vue 的根 */
+.query-result { position: absolute; inset: 0; box-sizing: border-box; min-height: 0; }
+```
+
+  槽位只负责「有确定尺寸」（`.dock-slot { position: absolute; inset: 0 }`）。
+  少这一条的症状是：面板退回内容高度，表格把 20 行全铺开（滚不动、没有滚动条），
+  分页条被抽屉 `overflow: hidden` 裁在可视区外 —— 用户说的是「表格不能滚动、翻不了页」。
+  另注：Less **不接受** `.x /deep/ > *`（报 `Unrecognised input`），别想着用 `/deep/` 补。
+
 **氛围蒙版要跟着面板走**（2026-11-13 用户反馈）：`views/screen/index.vue` 里的
 左右/下方三张 `.land-screen__vignette` 由父组件按 `vignetteLayout`（home / map /
-analysis / data 的单例）内联下发尺寸：
+analysis / data / query 的单例）内联下发尺寸：
 - 左右宽 = 面板宽 + 160（设计稿 400 → 560）、折叠 → 0；
 - 下方高 = 下方面板高 − 35（321 → 286）、折叠 → 0；
-- 没有面板的页面（档案 / 提级论证 / 查询统计）不传 style，保持设计稿 560 / 286；
+- 没有面板的页面（档案 / 提级论证）不传 style，保持设计稿 560 / 286；
 - 过渡 320ms，拖动期间由 `body.is-resizing-panel` 关掉（否则蒙版追不上指针）。
 
 **下方面板**：首页 `HomeAttrPanel` 增加 `height` / `collapsed` 入参与拖高条；

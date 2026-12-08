@@ -54,12 +54,12 @@
       </span>
     </template>
 
-    <!-- 扫描件：显示已挂接的档案数；本档案已指定关联档案时高亮 -->
+    <!-- 扫描件：已关联份数（1:N，可挂多份）；0 份时弱化显示 -->
     <template #archiveCount="{ row }">
       <span
         class="completion-table__scan"
-        :class="{ 'is-linked': !!row.archiveId }"
-        :title="row.archiveId ? '已指定关联档案' : '尚未指定关联档案'"
+        :class="{ 'is-linked': (row.archiveCount || 0) > 0 }"
+        :title="(row.archiveCount || 0) > 0 ? `已关联 ${row.archiveCount} 份扫描件` : '尚未关联扫描件'"
       >
         {{ row.archiveCount || 0 }}
       </span>

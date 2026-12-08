@@ -110,6 +110,42 @@
             )
         </if>
 
+        <!--
+          ★「状态与资料自相矛盾」筛选（整改 1118 P1-06「识别到未归集的档案不全」）。
+
+          识别口径（三条规则与前端 statusMaterialWarning 一一对应）：
+            handover   = 状态「已移交」且移交单/养护协议/移交文件至少缺一类
+            acceptance = 状态「已验收」且没有竣工验收报告
+            any        = 上面两类任一
+
+          ★ 为什么必须放在 SQL 里而不是前端筛当前页：
+            前端按行判断只能认出「这一页」的台账，翻页就断、也数不出总数；
+            放到 WHERE 里以后，列表 / 统计 / 导出（同一段 queryWhere）看到的是**全库**口径。
+
+          ★ 状态取值与 LedgerStatus 枚举逐字一致（同为代码枚举，不是用户输入），
+            与 countActiveByRoadName 里 IN ('验收中','已移交') 的写法保持同一风格；
+            未知取值落到 otherwise 的 1 = 0（查不到任何行，不会退化成「不过滤」）。
+        -->
+        <if test="q.materialConflict != null and q.materialConflict != ''">
+            AND (
+            <choose>
+                <when test="q.materialConflict == 'handover'">
+                    (p.`status` = '已移交'
+                     AND (p.`has_dlyjd` = 0 OR p.`has_yhxy` = 0 OR p.`has_yjwj` = 0))
+                </when>
+                <when test="q.materialConflict == 'acceptance'">
+                    (p.`status` = '已验收' AND p.`has_ysbg` = 0)
+                </when>
+                <when test="q.materialConflict == 'any'">
+                    ((p.`status` = '已移交'
+                      AND (p.`has_dlyjd` = 0 OR p.`has_yhxy` = 0 OR p.`has_yjwj` = 0))
+                     OR (p.`status` = '已验收' AND p.`has_ysbg` = 0))
+                </when>
+                <otherwise>1 = 0</otherwise>
+            </choose>
+            )
+        </if>
+
         <!-- 关键词：道路名称 / 台账编号 / 宗地编号 / 地块名称 的 OR 匹配 -->
         <if test="q.keyword != null and q.keyword != ''">
             AND (
@@ -144,7 +180,7 @@
         ORDER BY p.`ledger_no`, p.`id`
     </select>
 
-    <!-- ================= 汇总指标（一次查询 6 个标量） ================= -->
+    <!-- ================= 汇总指标（一次查询 8 个标量） ================= -->
     <select id="selectSummary" resultType="java.util.Map">
         SELECT
             COUNT(1)                                                                   AS `total`,
@@ -152,7 +188,17 @@
             SUM(CASE WHEN p.`source_facility_id` IS NULL THEN 1 ELSE 0 END)             AS `manualCount`,
             SUM(CASE WHEN p.`remark` LIKE '迁移提示%' THEN 1 ELSE 0 END)                 AS `orphanCount`,
             SUM(CASE WHEN p.`material_count` = 13 THEN 1 ELSE 0 END)                    AS `fullMaterialCount`,
-            SUM(CASE WHEN p.`material_count` = 0 THEN 1 ELSE 0 END)                     AS `emptyMaterialCount`
+            SUM(CASE WHEN p.`material_count` = 0 THEN 1 ELSE 0 END)                     AS `emptyMaterialCount`,
+            <!--
+              ★ 状态与资料矛盾的两类条数（与 queryWhere 里的 materialConflict 同一套判定）。
+                页面用它在列表标题栏直接给出「还有多少条状态资料矛盾」，
+                点一下即可筛出全部（不受分页限制）—— 这是 P1-06「识别不全」的正面回答。
+            -->
+            SUM(CASE WHEN p.`status` = '已移交'
+                      AND (p.`has_dlyjd` = 0 OR p.`has_yhxy` = 0 OR p.`has_yjwj` = 0)
+                     THEN 1 ELSE 0 END)                                                AS `handoverMissingCount`,
+            SUM(CASE WHEN p.`status` = '已验收' AND p.`has_ysbg` = 0
+                     THEN 1 ELSE 0 END)                                                AS `acceptanceMissingCount`
         FROM `t_road_acceptance_ledger` p
         WHERE <include refid="queryWhere"/>
     </select>
@@ -363,7 +409,13 @@
             </choose>
           )
         ORDER BY a.`archive_year` DESC, a.`archive_no` DESC
-        <if test="limit != null">
+        <!--
+          ★ limit 的「不限量」口径是 **null 或 0**，所以这里必须同时判 `&gt; 0`。
+            只判 `!= null` 时，Service 传 0（详情接口的「取消 LIMIT」）会拼出 `LIMIT 0`，
+            SQL 合法但**一行都不返回** —— 台账详情的「关联档案」因此恒为空，
+            表现就是用户反馈的「识别到的档案不全」。见 RoadAcceptanceLedgerServiceImpl#queryDetail。
+        -->
+        <if test="limit != null and limit &gt; 0">
             LIMIT #{limit}
         </if>
     </select>
@@ -417,7 +469,8 @@
                  OR a.`ptxmmc` LIKE CONCAT('%', #{keyword}, '%'))
         </if>
         ORDER BY a.`archive_year` DESC, a.`archive_no` DESC
-        <if test="limit != null">
+        <!-- 同 selectRelatedArchives：0 = 不限量，不能拼成 LIMIT 0 -->
+        <if test="limit != null and limit &gt; 0">
             LIMIT #{limit}
         </if>
     </select>

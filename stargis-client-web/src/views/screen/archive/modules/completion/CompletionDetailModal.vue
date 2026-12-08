@@ -4,13 +4,16 @@
     ---------------------------------------------------------------
     三块内容：
       1. 历史项目与参建单位 —— 这份档案是哪个项目、谁建设谁施工、三个关键日期
-      2. 数字化信息 —— 状态、加工单位与完成日期、DPI、页数/文件数、关联扫描件数
-      3. 关联扫描件 —— 按「配套项目ID 优先、出让宗地编号兜底」反查档案（只读 t_archive），
-         可把其中一条设为本档案的关联档案，也可取消关联
+      2. 数字化信息 —— 状态、加工单位与完成日期、DPI、页数/文件数、关联扫描件份数
+      3. 关联扫描件 —— 1:N：一份历史档案可挂多份扫描件档案
+         · 上半：已关联（可设为主扫描件、可逐份取消）
+         · 下半：本项目候选 / 全局搜索（勾选后一次关联多份）
 
-    ★ 扫描件本体不在本模块：「档案维护」负责上传与卷内文件管理，本模块只保存一个
-      archive_id 指针（表里还有 archive_count 冗余计数）。因此这里的「关联」按钮
-      只调 /land/archive/completion/linkArchive，绝不改档案表。
+    ★ 扫描件本体不在本模块：「档案维护」负责上传与卷内文件管理，本模块只记关联关系
+      （t_completion_archive_link）。因此这里的「关联」只调本模块接口，绝不改档案表。
+
+    ★ 为什么从「一份」改成「多份」：原设计只有 archive_id 一个指针，关联第二份就覆盖第一份，
+      而一个竣工验收项目的工程资料本来就分多卷（施工 / 监理 / 竣工图…）。
 
     公开方法：open(record)
     事件：edit(detail) 点「编辑」；changed 关联/取消关联成功后（父组件据此刷新列表与统计）
@@ -35,29 +38,14 @@
           保管期限：{{ detail.retention }}
         </screen-tag>
         <screen-tag v-if="detail" tone="muted" size="sm">
-          扫描件 {{ detail.archiveCount || 0 }} 份
+          扫描件 {{ linkedArchives.length }} 份
         </screen-tag>
       </div>
 
       <screen-button size="sm" icon="edit" :disabled="!detail" @click="handleEdit">编辑</screen-button>
 
-      <screen-button
-        size="sm"
-        icon="link"
-        :disabled="!detail"
-        :loading="pickerLoading"
-        @click="togglePicker"
-      >
+      <screen-button size="sm" icon="link" :disabled="!detail" @click="togglePicker">
         关联档案
-      </screen-button>
-
-      <screen-button
-        v-if="detail && detail.archiveId"
-        size="sm"
-        icon="x"
-        @click="handleUnlink"
-      >
-        取消关联
       </screen-button>
 
       <screen-button size="sm" icon="reload" :loading="loading" @click="loadDetail">刷新</screen-button>
@@ -73,90 +61,64 @@
         </span>
       </header>
 
+      <!--
+        ★ 三段内容改成标签页（2026-11-30，用户反馈「布局太奇怪、滚动条很长」）。
+        原来 18 个参建字段 + 数字化 + 两张扫描件表纵向堆叠，一屏放不下，
+        滚动条要拉很长，而「关联扫描件」的操作条正好被挤到可视区外。
+        现在：一屏一页，页内不再滚动（两张表各自 max-height 内部滚动）。
+      -->
+      <screen-tabs
+        v-model="activeTab"
+        class="completion-detail__tabs"
+        type="underline"
+        :tabs="tabs"
+      />
+
       <screen-loading :loading="loading" text="正在加载历史档案详情…">
-        <!-- ================= 1. 历史项目与参建单位 ================= -->
-        <section class="completion-detail__section">
-          <h4 class="completion-detail__section-title">历史项目与参建单位</h4>
+        <!-- ================= 1. 基本信息（18 项 · 三列） ================= -->
+        <div v-if="activeTab === 'basic'" class="completion-detail__pane">
           <screen-descriptions
             variant="flat"
+            allow-wrap
             :items="projectItems"
-            :columns="2"
-            label-width="104px"
+            :columns="3"
+            label-width="96px"
           />
-        </section>
+        </div>
 
         <!-- ================= 2. 数字化信息 ================= -->
-        <section class="completion-detail__section">
-          <h4 class="completion-detail__section-title">
-            数字化信息
-            <span class="completion-detail__kicker">
-              进度 {{ progressPercent }}%
+        <div v-else-if="activeTab === 'digitize'" class="completion-detail__pane">
+          <div class="completion-detail__progress">
+            <span class="completion-detail__progress-track" aria-hidden="true">
+              <i class="completion-detail__progress-fill" :style="{ width: progressPercent + '%' }" />
             </span>
-          </h4>
-          <screen-descriptions
-            variant="flat"
-            :items="digitizeItems"
-            :columns="2"
-            label-width="104px"
-          />
-        </section>
-
-        <!-- ================= 3. 关联扫描件 ================= -->
-        <section class="completion-detail__section">
-          <h4 class="completion-detail__section-title">
-            关联扫描件
-            <span class="completion-detail__kicker">
-              共 {{ relatedArchives.length }} 份候选归档，已指定关联 {{ detail && detail.archiveId ? 1 : 0 }} 份
-            </span>
-          </h4>
-          <p class="completion-detail__hint">
-            扫描件本体存放在「档案维护」里，本模块只记录关联指针。下方列出与本项目
-            （配套项目ID 优先、出让宗地编号兜底）相关的归档；
-            <strong>输入关键词并搜索即可跨项目全局查找</strong>。
-          </p>
-
-          <!-- 挑档案 -->
-          <div v-if="pickerVisible" class="completion-detail__picker">
-            <div class="completion-detail__picker-bar">
-              <screen-input
-                id="cd-picker-keyword"
-                v-model="pickerKeyword"
-                clearable
-                placeholder="按档案号 / 档案名称 / 配套项目名称搜索（留空则只看本项目）"
-                @enter="searchCandidates"
-              />
-              <screen-button type="primary" icon="search" :loading="pickerLoading" @click="searchCandidates">
-                搜索
-              </screen-button>
-              <screen-button icon="x" @click="pickerVisible = false">收起</screen-button>
-            </div>
-
-            <screen-data-table
-              :columns="candidateColumns"
-              :data="candidateRows"
-              row-key="id"
-              :loading="pickerLoading"
-              :min-width="880"
-              :animated="false"
-              empty-text="没有找到可关联的档案"
-            >
-              <template #archiveStatus="{ row }">
-                <screen-tag :tone="archiveStatusTone(row.status)" size="sm">{{ row.status || '—' }}</screen-tag>
-              </template>
-
-              <template #candidateAction="{ row }">
-                <button type="button" class="completion-detail__link" @click="handleLink(row)">关联为扫描件</button>
-              </template>
-            </screen-data-table>
+            <span class="completion-detail__progress-text">{{ progressPercent }}%</span>
           </div>
 
-          <!-- 本项目相关归档 -->
+          <screen-descriptions
+            variant="flat"
+            allow-wrap
+            :items="digitizeItems"
+            :columns="3"
+            label-width="96px"
+          />
+
+          <p v-if="isDigitizedWithoutFile" class="completion-detail__warning" role="status">
+            <screen-icon name="alert-triangle" :size="14" />
+            <span>状态为「已数字化」，但还没有关联任何扫描件档案 —— 请先到「档案维护」确认上传，再回到「关联扫描件」页挂上。</span>
+          </p>
+        </div>
+
+        <!-- ================= 3. 关联扫描件（1:N） ================= -->
+        <div v-else class="completion-detail__pane">
+          <!-- 3.1 已关联：逐份可取消，可指定主扫描件 -->
           <screen-data-table
-            v-if="relatedArchives.length"
-            :columns="relatedColumns"
-            :data="relatedArchives"
+            v-if="linkedArchives.length"
+            :columns="linkedColumns"
+            :data="linkedArchives"
             row-key="id"
-            :min-width="880"
+            :min-width="860"
+            :max-height="210"
             :animated="false"
           >
             <template #archiveStatus="{ row }">
@@ -170,31 +132,143 @@
               </span>
             </template>
 
-            <template #isLinked="{ row }">
-              <screen-tag v-if="detail && row.id === detail.archiveId" tone="success" size="sm">本档案关联</screen-tag>
+            <template #primaryFlag="{ row }">
+              <screen-tag v-if="row.isPrimary === 1" tone="success" size="sm">主扫描件</screen-tag>
               <span v-else class="completion-detail__muted">—</span>
             </template>
 
-            <template #relatedAction="{ row }">
-              <button
-                v-if="!detail || row.id !== detail.archiveId"
-                type="button"
-                class="completion-detail__link"
-                @click="handleLink(row)"
-              >
-                设为本档案关联
-              </button>
-              <span v-else class="completion-detail__muted">已关联</span>
+            <template #linkedAction="{ row }">
+              <span class="completion-detail__row-actions">
+                <button
+                  v-if="row.isPrimary !== 1"
+                  type="button"
+                  class="completion-detail__link"
+                  :disabled="busy"
+                  @click="handleSetPrimary(row)"
+                >
+                  设为主扫描件
+                </button>
+                <button
+                  type="button"
+                  class="completion-detail__link is-danger"
+                  :disabled="busy"
+                  @click="handleUnlink(row)"
+                >
+                  取消关联
+                </button>
+              </span>
             </template>
           </screen-data-table>
 
           <screen-empty
             v-else
             size="sm"
-            text="本项目下还没有归档记录"
-            description="输入关键词全局搜索，或先到「档案维护」上传扫描件后再回来关联"
+            text="还没有关联扫描件"
+            description="在下方「本项目候选」或「全局搜索」里勾选后点「关联选中」，可一次挂多份"
           />
-        </section>
+
+          <!-- 3.2 本项目候选：勾选后批量关联 -->
+          <div class="completion-detail__block-bar">
+            <span class="completion-detail__kicker">本项目候选 {{ relatedArchives.length }} 份</span>
+            <screen-button
+              type="primary"
+              size="sm"
+              :loading="busy"
+              :disabled="!relatedSelected.length"
+              @click="handleLinkSelected(relatedSelected, 'related')"
+            >
+              关联选中{{ relatedSelected.length ? '（' + relatedSelected.length + '）' : '' }}
+            </screen-button>
+            <screen-button size="sm" icon="search" @click="togglePicker">全局搜索</screen-button>
+          </div>
+
+          <screen-data-table
+            :columns="candidateColumns"
+            :data="relatedArchives"
+            row-key="id"
+            :min-width="860"
+            :max-height="210"
+            :animated="false"
+            selectable
+            :selected-keys="relatedSelected"
+            empty-text="本项目下还没有归档记录；可点「全局搜索」跨项目查找"
+            @select-change="handleRelatedSelect"
+          >
+            <template #archiveStatus="{ row }">
+              <screen-tag :tone="archiveStatusTone(row.status)" size="sm">{{ row.status || '—' }}</screen-tag>
+            </template>
+
+            <template #fileTotal="{ row }">
+              <span class="completion-detail__files">
+                <em>{{ row.fileCount || 0 }}</em>
+                <span class="completion-detail__files-size">{{ formatSize(row.totalSize) }}</span>
+              </span>
+            </template>
+
+            <template #linkedFlag="{ row }">
+              <screen-tag v-if="isLinked(row)" :tone="row.id === (detail && detail.archiveId) ? 'success' : 'info'" size="sm">
+                {{ row.id === (detail && detail.archiveId) ? '主扫描件' : '已关联' }}
+              </screen-tag>
+              <span v-else class="completion-detail__muted">—</span>
+            </template>
+          </screen-data-table>
+
+          <!-- 3.3 全局搜索：同样勾选后批量关联 -->
+          <div v-if="pickerVisible" class="completion-detail__picker">
+            <div class="completion-detail__picker-bar">
+              <screen-input
+                id="cd-picker-keyword"
+                v-model="pickerKeyword"
+                clearable
+                placeholder="按档案号 / 档案名称 / 配套项目名称搜索（留空则只看本项目）"
+                @enter="searchCandidates"
+              />
+              <screen-button type="primary" icon="search" :loading="pickerLoading" @click="searchCandidates">
+                搜索
+              </screen-button>
+              <screen-button
+                type="primary"
+                size="sm"
+                :loading="busy"
+                :disabled="!candidateSelected.length"
+                @click="handleLinkSelected(candidateSelected, 'picker')"
+              >
+                关联选中{{ candidateSelected.length ? '（' + candidateSelected.length + '）' : '' }}
+              </screen-button>
+              <screen-button icon="x" @click="pickerVisible = false">收起</screen-button>
+            </div>
+
+            <screen-data-table
+              :columns="candidateColumns"
+              :data="candidateRows"
+              row-key="id"
+              :loading="pickerLoading"
+              :min-width="860"
+              :max-height="210"
+              :animated="false"
+              selectable
+              :selected-keys="candidateSelected"
+              empty-text="没有找到可关联的档案"
+              @select-change="handleCandidateSelect"
+            >
+              <template #archiveStatus="{ row }">
+                <screen-tag :tone="archiveStatusTone(row.status)" size="sm">{{ row.status || '—' }}</screen-tag>
+              </template>
+
+              <template #fileTotal="{ row }">
+                <span class="completion-detail__files">
+                  <em>{{ row.fileCount || 0 }}</em>
+                  <span class="completion-detail__files-size">{{ formatSize(row.totalSize) }}</span>
+                </span>
+              </template>
+
+              <template #linkedFlag="{ row }">
+                <screen-tag v-if="isLinked(row)" tone="info" size="sm">已关联</screen-tag>
+                <span v-else class="completion-detail__muted">—</span>
+              </template>
+            </screen-data-table>
+          </div>
+        </div>
       </screen-loading>
     </div>
   </screen-modal>
@@ -209,15 +283,18 @@ import {
   ScreenDataTable,
   ScreenTag,
   ScreenEmpty,
-  ScreenInput
+  ScreenInput,
+  ScreenTabs,
+  ScreenIcon
 } from '@/components/screen'
 import { toast } from '@/components/screen/toast'
 import { formatSize, statusTone } from '../../constants'
 import {
   queryCompletionById,
   pickArchives,
-  linkCompletionArchive,
-  unlinkCompletionArchive
+  linkCompletionArchives,
+  unlinkCompletionArchive,
+  setPrimaryCompletionArchive
 } from '@/api/land/completion'
 import { digitizePercent, digitizeTone, formatAmount, formatCount, formatDpi } from './constants'
 
@@ -236,36 +313,47 @@ export default {
     ScreenDataTable,
     ScreenTag,
     ScreenEmpty,
-    ScreenInput
+    ScreenInput,
+    ScreenTabs,
+    ScreenIcon
   },
   data () {
     return {
       visible: false,
       loading: false,
+      /** 当前标签页：basic 基本信息 / digitize 数字化 / files 关联扫描件 */
+      activeTab: 'basic',
       detail: null,
+      /** 本项目候选（挑档案用；不等于已关联） */
       relatedArchives: [],
+      /** 已关联的扫描件（1:N，主扫描件在最前） */
+      linkedArchives: [],
+      /** 勾选状态：本项目候选 / 全局搜索各一份，互不影响 */
+      relatedSelected: [],
+      candidateSelected: [],
+      /** 关联/取消关联进行中（防连点重复提交） */
+      busy: false,
       pickerVisible: false,
       pickerLoading: false,
       pickerKeyword: '',
       candidateRows: [],
       candidateColumns: [
         { key: 'archiveNo', title: '档案号', width: 150 },
-        { key: 'archiveName', title: '档案名称', width: 260, ellipsis: true },
-        { key: 'archiveYear', title: '年度', width: 80, align: 'center' },
-        { key: 'archiveDate', title: '归档日期', width: 106 },
-        { key: 'fileCount', title: '卷内文件', width: 90, align: 'center' },
-        { key: 'archiveStatus', title: '状态', width: 96, type: 'slot' },
-        { key: 'candidateAction', title: '操作', width: 140, type: 'slot', align: 'center' }
-      ],
-      relatedColumns: [
-        { key: 'archiveNo', title: '档案号', width: 150 },
         { key: 'archiveName', title: '档案名称', width: 240, ellipsis: true },
-        { key: 'archiveYear', title: '年度', width: 80, align: 'center' },
-        { key: 'archiveDate', title: '归档日期', width: 106 },
+        { key: 'archiveYear', title: '年度', width: 76, align: 'center' },
+        { key: 'archiveDate', title: '归档日期', width: 104 },
         { key: 'fileTotal', title: '卷内文件', width: 120, type: 'slot' },
-        { key: 'archiveStatus', title: '状态', width: 96, type: 'slot' },
-        { key: 'isLinked', title: '关联情况', width: 120, type: 'slot' },
-        { key: 'relatedAction', title: '操作', width: 150, type: 'slot', align: 'center' }
+        { key: 'archiveStatus', title: '状态', width: 92, type: 'slot' },
+        { key: 'linkedFlag', title: '关联情况', width: 100, type: 'slot' }
+      ],
+      linkedColumns: [
+        { key: 'archiveNo', title: '档案号', width: 150 },
+        { key: 'archiveName', title: '档案名称', width: 230, ellipsis: true },
+        { key: 'archiveYear', title: '年度', width: 76, align: 'center' },
+        { key: 'fileTotal', title: '卷内文件', width: 120, type: 'slot' },
+        { key: 'archiveStatus', title: '状态', width: 92, type: 'slot' },
+        { key: 'primaryFlag', title: '主扫描件', width: 100, type: 'slot' },
+        { key: 'linkedAction', title: '操作', width: 190, type: 'slot', align: 'center' }
       ]
     }
   },
@@ -274,6 +362,22 @@ export default {
       return this.detail && this.detail.archiveNo
         ? `历史档案 ${this.detail.archiveNo}`
         : '历史档案详情'
+    },
+    /**
+     * 标签页。三个页签各占一屏，避免原来「一长条纵向堆叠 + 长滚动条」。
+     * 「关联扫描件」带角标（已关联份数），不用进页面就知道有没有挂件。
+     */
+    tabs () {
+      return [
+        { key: 'basic', label: '基本信息' },
+        { key: 'digitize', label: '数字化' },
+        { key: 'files', label: '关联扫描件', badge: this.linkedArchives.length }
+      ]
+    },
+    /** 「已数字化却一个扫描件都没挂」的矛盾态（本模块最典型的假完成，数字化页给出告警） */
+    isDigitizedWithoutFile () {
+      const data = this.detail || {}
+      return data.digitizeStatus === '已数字化' && !this.linkedArchives.length
     },
     /**
      * 数字化进度。
@@ -326,8 +430,8 @@ export default {
         { key: 'scanDpi', label: '扫描分辨率', value: formatDpi(data.scanDpi) },
         { key: 'pageCount', label: '总页数', value: formatCount(data.pageCount) },
         { key: 'fileCount', label: '文件数', value: formatCount(data.fileCount) },
-        { key: 'archiveCount', label: '关联扫描件数', value: `${data.archiveCount || 0} 份` },
-        { key: 'archiveId', label: '关联档案ID', value: textOr(data.archiveId) }
+        { key: 'archiveCount', label: '已关联扫描件', value: `${data.archiveCount || 0} 份` },
+        { key: 'archiveId', label: '主扫描件ID', value: textOr(data.archiveId) }
       ]
     }
   },
@@ -344,12 +448,18 @@ export default {
         return
       }
       this.visible = true
+      // 每次打开都回到第一页：用户上一份档案停在「关联扫描件」时，
+      // 下一份的「基本信息」不该被藏起来（页签是有状态的）
+      this.activeTab = 'basic'
       this.pickerVisible = false
       this.pickerKeyword = ''
       this.candidateRows = []
+      this.relatedSelected = []
+      this.candidateSelected = []
       // 先用列表行的数据把标题与标签铺上，避免打开瞬间是空的
       this.detail = Object.assign({}, record)
       this.relatedArchives = record.relatedArchives || []
+      this.linkedArchives = record.linkedArchives || []
       this.loadDetail(record.id)
     },
 
@@ -365,6 +475,10 @@ export default {
           }
           this.detail = res.result || {}
           this.relatedArchives = (this.detail.relatedArchives || []).slice()
+          this.linkedArchives = (this.detail.linkedArchives || []).slice()
+          // 已关联的从候选里去掉勾选（避免「已挂上还留着勾」导致重复提交）
+          this.relatedSelected = []
+          this.candidateSelected = []
         })
         .catch(() => {
           // 请求层已提示，保持当前内容即可
@@ -376,9 +490,16 @@ export default {
 
     /* ---------------- 挑档案 ---------------- */
 
+    /**
+     * 打开 / 收起「全局搜索」。
+     *
+     * ★ 打开时必须先切到「关联扫描件」页签：全局搜索面板在该页里，
+     *   否则从列表行点「关联档案」进来会落在「基本信息」页、看不到搜索框（点了像没反应）。
+     */
     togglePicker () {
       this.pickerVisible = !this.pickerVisible
       if (this.pickerVisible) {
+        this.activeTab = 'files'
         this.searchCandidates()
       }
     },
@@ -415,41 +536,98 @@ export default {
         })
     },
 
-    handleLink (row) {
-      if (!this.detail || !row || !row.id) return
+    /** 该档案是否已挂在本历史档案下（候选表的「关联情况」列） */
+    isLinked (row) {
+      if (!row || !row.id) return false
+      return this.linkedArchives.some((item) => item.id === row.id)
+    },
+
+    handleRelatedSelect (keys) {
+      this.relatedSelected = keys || []
+    },
+
+    handleCandidateSelect (keys) {
+      this.candidateSelected = keys || []
+    },
+
+    /**
+     * 一次关联选中的多份（1:N 的主入口）。
+     *
+     * ★ 已挂过的由后端幂等跳过（返回的是「实际新增份数」），所以提示语用后端返回值，
+     *   不能用勾选数 —— 否则「勾了 3 份、其中 1 份早就挂过」会提示 3 份，与结果不符。
+     */
+    handleLinkSelected (ids, source) {
+      if (!this.detail || !ids || !ids.length) return
       const id = this.detail.id
-      linkCompletionArchive(id, row.id)
+      this.busy = true
+      linkCompletionArchives(id, ids)
         .then((res) => {
           if (!res || !res.success) {
             toast.error((res && res.message) || '关联失败')
             return
           }
-          toast.success('已关联扫描件')
-          this.pickerVisible = false
-          // 先拿到权威详情再刷新列表，避免成功提示与页面状态短暂相反。
-          this.loadDetail(id).then(() => this.$emit('changed'))
+          const added = Number(res.result) || 0
+          toast.success(added > 0 ? `已关联 ${added} 份扫描件` : '选中的档案都已关联，无需重复关联')
+          if (source === 'picker') {
+            this.candidateSelected = []
+          } else {
+            this.relatedSelected = []
+          }
+          // 先拿到权威详情再刷新列表，避免成功提示与页面状态短暂相反
+          return this.loadDetail(id).then(() => this.$emit('changed'))
         })
         .catch((error) => {
           const response = error && error.response
           toast.error((response && response.data && response.data.message) || (error && error.message) || '关联失败')
         })
+        .finally(() => {
+          this.busy = false
+        })
     },
 
-    handleUnlink () {
-      if (!this.detail) return
+    /** 取消其中一份（主扫描件被取消时后端自动提升下一份） */
+    handleUnlink (row) {
+      if (!this.detail || !row || !row.id) return
       const id = this.detail.id
-      unlinkCompletionArchive(id)
+      this.busy = true
+      unlinkCompletionArchive(id, row.id)
         .then((res) => {
           if (!res || !res.success) {
             toast.error((res && res.message) || '取消关联失败')
             return
           }
-          toast.success('已取消关联')
-          this.loadDetail(id).then(() => this.$emit('changed'))
+          toast.success('已取消该份关联')
+          return this.loadDetail(id).then(() => this.$emit('changed'))
         })
         .catch((error) => {
           const response = error && error.response
           toast.error((response && response.data && response.data.message) || (error && error.message) || '取消关联失败')
+        })
+        .finally(() => {
+          this.busy = false
+        })
+    },
+
+    /** 设为「主扫描件」（列表的「扫描件 = 已挂」筛选与导出读的就是它） */
+    handleSetPrimary (row) {
+      if (!this.detail || !row || !row.id) return
+      const id = this.detail.id
+      this.busy = true
+      setPrimaryCompletionArchive(id, row.id)
+        .then((res) => {
+          if (!res || !res.success) {
+            toast.error((res && res.message) || '设置失败')
+            return
+          }
+          toast.success('已设为主扫描件')
+          return this.loadDetail(id).then(() => this.$emit('changed'))
+        })
+        .catch((error) => {
+          const response = error && error.response
+          toast.error((response && response.data && response.data.message) || (error && error.message) || '设置失败')
+        })
+        .finally(() => {
+          this.busy = false
         })
     },
 
@@ -462,8 +640,13 @@ export default {
     handleClose () {
       this.visible = false
       this.pickerVisible = false
+      this.activeTab = 'basic'
       this.detail = null
       this.relatedArchives = []
+      this.linkedArchives = []
+      this.relatedSelected = []
+      this.candidateSelected = []
+      this.busy = false
     },
 
     /** 供父组件关闭（例如点「编辑」后先把详情收起来，不要直接改子组件的 $data） */
@@ -478,11 +661,34 @@ export default {
 @import '~@/components/screen/styles/screen-mixins.less';
 
 .completion-detail {
+  /*
+    ★ 固定高度，切页签时弹窗高度不变（用户要求）。
+    内容少的页（基本信息 / 数字化）留白，内容多的页（关联扫描件 + 全局搜索）在页内滚动 ——
+    绝不让弹窗随页签忽高忽低。
+
+    ★ 用 px 而不是 vh：大屏是 1920×1080 的定尺画布再 transform: scale(k)，
+      vh 拿到的是**浏览器视口**高度（真实像素），在这里会被当成画布像素用，
+      缩放后高度就不对了。宽度已经用 px（:width="1120"），高度同样用画布像素才一致。
+  */
+  height: 580px;
+  max-height: 580px;
+  min-height: 380px;
   display: flex;
   flex-direction: column;
-  gap: var(--screen-space-3);
+  gap: var(--screen-space-2);
   // ScreenLoading 的遮罩是 position: absolute，直接父级必须有定位（README 第 6 节第 9 条）
   position: relative;
+
+  /*
+    ScreenLoading 的根节点直接渲染插槽（没有内层包装），所以让它成为纵向 flex 容器，
+    页签内容区才能 flex:1 撑满剩余高度、并在超长时自己滚（而不是撑高弹窗）。
+  */
+  /deep/ .screen-loading {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
 
   &__tags {
     display: inline-flex;
@@ -519,42 +725,81 @@ export default {
     color: var(--screen-text-mute);
   }
 
-  &__section {
-    display: flex;
-    flex-direction: column;
-    gap: var(--screen-space-2);
-    padding: var(--screen-space-3);
-    background: rgba(6, 20, 40, 0.5);
-    border: 1px solid var(--screen-border-soft);
-    border-radius: var(--screen-radius);
+  /* 页签：紧贴标题行下方，与内容之间留一条分隔线（代替原来的三个 section 标题） */
+  &__tabs {
+    flex: 0 0 auto;
+    margin-bottom: var(--screen-space-1);
   }
 
-  &__section-title {
+  /*
+    页签内容区：撑满弹窗剩余高度；内容超长时**页内滚动**（弹窗高度不变）。
+    滚动条留 2px 间隙，避免压住表格右侧的固定列。
+  */
+  &__pane {
     display: flex;
-    align-items: baseline;
+    flex-direction: column;
+    gap: var(--screen-space-3);
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+
+  /* 数字化进度：一条细轨 + 百分比，替代原来标题里那句「进度 0%」 */
+  &__progress {
+    display: flex;
+    align-items: center;
     gap: var(--screen-space-2);
+  }
+
+  &__progress-track {
+    flex: 1 1 auto;
+    height: 5px;
+    overflow: hidden;
+    background: var(--screen-bar-track);
+    border-radius: var(--screen-radius-pill);
+  }
+
+  &__progress-fill {
+    display: block;
+    height: 100%;
+    background: var(--screen-accent);
+    border-radius: inherit;
+    transition: width 320ms var(--screen-ease);
+  }
+
+  &__progress-text {
+    flex: 0 0 auto;
+    font-family: var(--screen-font-number-family);
+    font-variant-numeric: tabular-nums;
+    font-size: var(--screen-font-sm);
+    color: var(--screen-accent);
+  }
+
+  /* 「已数字化但没挂扫描件」的告警：左侧色条 + 一行说明，不用大块 alert */
+  &__warning {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
     margin: 0;
-    font-size: var(--screen-font-md);
-    font-weight: 600;
-    color: var(--screen-text);
+    padding: var(--screen-space-2) var(--screen-space-3);
+    font-size: var(--screen-font-xs);
+    line-height: 1.6;
+    color: var(--screen-warning);
+    background: rgba(245, 165, 36, 0.1);
+    border-left: 2px solid var(--screen-warning);
+    border-radius: var(--screen-radius-sm);
+
+    /deep/ .screen-icon {
+      flex: 0 0 auto;
+      margin-top: 2px;
+    }
   }
 
   &__kicker {
     font-size: var(--screen-font-xs);
     font-weight: 400;
     color: var(--screen-text-mute);
-  }
-
-  &__hint {
-    margin: 0;
-    font-size: var(--screen-font-xs);
-    line-height: 1.6;
-    color: var(--screen-text-mute);
-
-    strong {
-      color: var(--screen-accent-soft);
-      font-weight: 600;
-    }
   }
 
   &__picker {
@@ -583,8 +828,33 @@ export default {
     }
   }
 
+  // 候选区标题行：左侧口径说明 + 右侧「关联选中 / 全局搜索」
+  &__block-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--screen-space-2);
+    margin-top: var(--screen-space-2);
+
+    .completion-detail__kicker {
+      margin-right: auto;
+    }
+  }
+
+  &__row-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--screen-space-2);
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
   &__link {
     .screen-link-action();
+
+    &.is-danger {
+      color: var(--screen-danger);
+    }
   }
 
   &__muted {

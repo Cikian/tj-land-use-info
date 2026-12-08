@@ -109,6 +109,26 @@
           </template>
         </span>
 
+        <!--
+          ★ 状态与资料矛盾（整改 1118 P1-06「识别到未归集的档案不全」）。
+
+          为什么这里必须有一个入口：行内那行黄色小字只能认出**当前这一页**的行，
+          翻页就断、数不出总数、也导不出来。这个芯片的条数来自后端 /stat 的全库口径，
+          点一下就把「状态已移交、移交凭证没归集」的台账筛全（再点一次取消）。
+        -->
+        <button
+          v-if="handoverMissingCount > 0"
+          type="button"
+          class="ledger-panel__conflict"
+          :class="{ 'is-active': query.materialConflict === 'handover' }"
+          :aria-pressed="query.materialConflict === 'handover' ? 'true' : 'false'"
+          :title="conflictHint"
+          @click="toggleHandoverConflict"
+        >
+          <screen-icon name="alert-triangle" :size="12" />
+          {{ handoverMissingCount }} 条已移交缺移交凭证
+        </button>
+
         <screen-radio-group
           v-model="viewMode"
           :options="viewOptions"
@@ -186,7 +206,8 @@ import {
   ScreenBarList,
   ScreenStatValue,
   ScreenPagination,
-  ScreenPopconfirm
+  ScreenPopconfirm,
+  ScreenIcon
 } from '@/components/screen'
 import { toast } from '@/components/screen/toast'
 import LedgerSearchForm from './LedgerSearchForm.vue'
@@ -204,8 +225,10 @@ import {
   exportLedgerXls
 } from '@/api/land/ledger'
 import {
+  HANDOVER_MATERIAL_KEYS,
   LEDGER_MATERIALS_FALLBACK,
   LEDGER_STATUS,
+  MATERIAL_CONFLICT_LABELS,
   MATERIAL_MATRIX_KEY,
   MATERIAL_TOTAL,
   compactQuery,
@@ -234,6 +257,7 @@ export default {
     ScreenStatValue,
     ScreenPagination,
     ScreenPopconfirm,
+    ScreenIcon,
     LedgerSearchForm,
     LedgerTable,
     LedgerFormModal,
@@ -274,6 +298,8 @@ export default {
         orphanCount: 0,
         fullMaterialCount: 0,
         emptyMaterialCount: 0,
+        handoverMissingCount: 0,
+        acceptanceMissingCount: 0,
         byMaterial: []
       }
     }
@@ -359,6 +385,24 @@ export default {
     materialMax () {
       return Math.max(1, this.stat.total || 0)
     },
+
+    /**
+     * 状态「已移交」但移交凭证没归集的条数（后端全库口径，不是当前页）。
+     *
+     * 注意它随检索条件联动：筛了「已验收」时它自然是 0（两个状态互斥），
+     * 芯片也随之隐藏 —— 不给一个点了没结果的假入口。
+     */
+    handoverMissingCount () {
+      return Number(this.stat.handoverMissingCount) || 0
+    },
+
+    /** 矛盾芯片的悬停说明：把「缺哪几类」说全（芯片本身只放得下条数） */
+    conflictHint () {
+      const names = HANDOVER_MATERIAL_KEYS.map((key) => this.materialLabel(key)).join('、')
+      const active = (this.query || {}).materialConflict === 'handover'
+      const action = active ? '点击取消该筛选' : '点击筛出全部'
+      return `状态为「已移交」，但「${names}」尚未归集 · 共 ${this.handoverMissingCount} 条（${action}）`
+    },
     /** 把当前生效的条件用中文说清楚，避免用户忘了自己筛过什么 */
     currentFilterText () {
       const query = this.query || {}
@@ -376,6 +420,9 @@ export default {
       if (query.facilityId) parts.push('已按配套项目过滤')
       if (query.archiveId) parts.push('已按关联档案过滤')
       if (query.missingMaterial) parts.push(`缺少「${this.materialLabel(query.missingMaterial)}」`)
+      if (query.materialConflict) {
+        parts.push(MATERIAL_CONFLICT_LABELS[query.materialConflict] || query.materialConflict)
+      }
       if (query.beginMaterialCount !== undefined && query.endMaterialCount !== undefined) {
         if (Number(query.beginMaterialCount) >= MATERIAL_TOTAL) parts.push('资料齐全')
         else if (Number(query.beginMaterialCount) === 0 && Number(query.endMaterialCount) === 0) {
@@ -495,6 +542,8 @@ export default {
             orphanCount: result.orphanCount || 0,
             fullMaterialCount: result.fullMaterialCount || 0,
             emptyMaterialCount: result.emptyMaterialCount || 0,
+            handoverMissingCount: result.handoverMissingCount || 0,
+            acceptanceMissingCount: result.acceptanceMissingCount || 0,
             byMaterial: result.byMaterial || []
           }
         })
@@ -576,6 +625,27 @@ export default {
     handleMaterialClick (raw) {
       if (!raw || !raw.materialKey) return
       this.applyDrill({ missingMaterial: raw.materialKey })
+    },
+
+    /**
+     * 点「N 条已移交缺移交凭证」芯片 → 筛出这批台账；再点一次取消。
+     *
+     * ★ 走 applyDrill 而不是自己改 query：下钻通道会同时把条件写进检索表单，
+     *   用户能看到「是按什么筛出来的」（而不是列表被悄悄过滤）。
+     *   取消时先取表单当前条件再删掉这一项 —— 不能直接 applyDrill({})，
+     *   那会把用户已经填好的其它条件一起清掉。
+     */
+    toggleHandoverConflict () {
+      const form = this.$refs.search
+      const next = form && typeof form.getQuery === 'function'
+        ? form.getQuery()
+        : Object.assign({}, this.query)
+      if (next.materialConflict === 'handover') {
+        delete next.materialConflict
+      } else {
+        next.materialConflict = 'handover'
+      }
+      this.applyDrill(next)
     },
 
     /**
@@ -809,6 +879,42 @@ export default {
   &__filter {
     margin-left: 10px;
     color: var(--screen-accent-soft);
+  }
+
+  /*
+    状态资料矛盾的筛选芯片（列表标题栏）。
+    与「当前筛选」一样常驻标题栏：它给的是**全库条数**，
+    点一下即可把这一批台账筛全（再点取消）。
+  */
+  &__conflict {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-right: var(--screen-space-3);
+    padding: 2px 8px;
+    font-family: inherit;
+    font-size: var(--screen-font-xs);
+    line-height: 1.5;
+    white-space: nowrap;
+    color: var(--screen-warning);
+    background: transparent;
+    // 令牌里没有「警告色的淡底」，用同色相低透明度叠在深底上（与表格固定列底色同一做法）
+    border: 1px solid rgba(245, 165, 36, 0.4);
+    border-radius: var(--screen-radius-pill);
+    cursor: pointer;
+    transition: background-color var(--screen-duration) var(--screen-ease),
+      border-color var(--screen-duration) var(--screen-ease);
+    .screen-focus-ring();
+
+    &:hover {
+      border-color: var(--screen-warning);
+    }
+
+    // 已启用：底色提亮 + 边框实色，与「未启用」区分（不靠颜色单独传达：当前筛选里也有文字）
+    &.is-active {
+      background: rgba(245, 165, 36, 0.16);
+      border-color: var(--screen-warning);
+    }
   }
 }
 

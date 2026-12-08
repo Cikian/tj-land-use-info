@@ -136,6 +136,17 @@ public interface CompletionArchiveMapper extends BaseMapper<CompletionArchive> {
     // ==================================================================
 
     /**
+     * 该历史档案<b>已关联</b>的扫描件（1:N，来源 {@code t_completion_archive_link}）。
+     *
+     * <p>★ 与 {@link #selectRelatedArchives} 的区别：
+     * 本方法答「实际挂了哪几份」，那个答「本项目下有哪些可以挂」（候选）。
+     * 只返回 {@code t_archive.del_flag = 0} 的档案，主扫描件排最前。
+     *
+     * @param completionId 历史档案ID
+     */
+    List<RelatedArchiveVO> selectLinkedArchives(@Param("completionId") String completionId);
+
+    /**
      * 某条档案对应的「全部关联扫描件」。
      *
      * <p>口径：**配套项目ID 优先**，为空时退回按出让宗地编号匹配

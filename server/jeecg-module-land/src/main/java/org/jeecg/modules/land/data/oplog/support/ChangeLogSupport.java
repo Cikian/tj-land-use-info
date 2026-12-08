@@ -82,7 +82,12 @@ public class ChangeLogSupport {
             // dkGeojson：整段 GeoJSON 是数 KB 的长文本，参与 diff 会把变更履历撑爆；
             // 图形是否被改过看「编辑」这条记录本身即可，不在逐字段明细里展开。
             // dkGeojsonOverview：dkGeojson 的预计算概览副本（铺图层专用），同理跳过
-            "dkGeojson", "dkGeojsonOverview"));
+            "dkGeojson", "dkGeojsonOverview",
+            // 列表展示用的聚合值（配套数 / 附件数 / 变更次数）：**不是 t_land 的列**
+            // （实体上标了 @TableField(exist = false)），详情接口会按当前库现算后挂在实体上。
+            // 若它们参与 diff，「改前」从详情查出来是 1、「改后」是提交体里的 null，
+            // 就会凭空多出「facilityCount 1 → （空）」三条假履历 —— 已实测踩到。
+            "facilityCount", "attachmentCount", "changeCount"));
 
     /** 字段缓存（按类缓存，避免每次比对都反射一遍） */
     private static final Map<Class<?>, List<java.lang.reflect.Field>> FIELD_CACHE =

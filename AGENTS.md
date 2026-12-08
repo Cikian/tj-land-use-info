@@ -362,13 +362,15 @@ mvn -pl jeecg-module-system/jeecg-system-start dependency:tree "-Dincludes=org.y
 顺带说明：`jeecg-server-cloud/**` 里 5 个 `application.yml` 本来就解析不通
 （`@config.server-addr@` 是 Maven 过滤占位符，只在打包后展开），属**另一个原因**，与本条无关。
 
-### 3.12 大屏三块面板「拖宽 / 拖高 + 折叠」的八个硬点
+### 3.12 大屏三块面板「拖宽 / 拖高 + 折叠」的九个硬点
 
 首页 / 地图管理 / 配套分析管理的左右面板可拖动改宽、下方面板可拖动改高、三块都能折叠；
-数据管理的左二级导航 / 右检索列也可拖宽、可折叠（底部列表沿用原有拖高），
+数据管理的左二级导航 / 右检索列也可拖宽、可折叠（底部列表沿用原有拖高）；
+查询统计的左页签导航 / 右「检索条件 + 分析结果」/ 底部结果表三块都能拖宽 / 拖高 + 折叠
+（2026-12-01 起，右列与底部收口在 `views/screen/query/modules/QuerySplitLayout.vue` 的两个插槽里）。
 左右与下方的**氛围蒙版也跟着面板一起伸缩 / 折叠**。
 共用件在 `stargis-client-web/src/components/screen/`（`panelLayout.js` / `ScreenResizeBar` /
-`ScreenSideRail` / `ScreenBottomDock`，契约见该目录 README §6.4）。改这块前先看这八条，
+`ScreenSideRail` / `ScreenBottomDock`，契约见该目录 README §6.4）。改这块前先看这九条，
 每一条都对应一次实测返工：
 
 1. **拖动位移必须除以画布缩放 k，而且按轴向量**：大屏是 `transform: scale(k)` 的定尺画布，
@@ -392,7 +394,7 @@ mvn -pl jeecg-module-system/jeecg-system-start dependency:tree "-Dincludes=org.y
    读取时逐项夹到 `[min, max]`，别信手改过的值。
 7. **氛围蒙版必须跟面板同一份状态**：左右蒙版宽 = 面板宽 + 160（设计稿 400→560）、
    下方蒙版高 = 下方面板高 − 35（321→286），折叠 → 0；由 `views/screen/index.vue`
-   按 `vignetteLayout`（四页的 panelLayout 单例）内联下发，拖动期间关过渡。
+   按 `vignetteLayout`（五页的 panelLayout 单例）内联下发，拖动期间关过渡。
    另写一套阈值 = 必然出现「面板收起了、黑色遮罩还留在原处」（2026-11-13 用户反馈）。
 8. **数据管理页三块在页面内部**：左导航 / 右检索列 / 列表用 `--data-nav-w` /
    `--data-search-w` / `--data-nav-offset` 三个变量联动（`offset = 折叠 ? 30 : 导航宽 + 50`），
@@ -400,6 +402,34 @@ mvn -pl jeecg-module-system/jeecg-system-start dependency:tree "-Dincludes=org.y
    右检索列只在两个分栏页签存在（`v-if="isSplitPanel"`），下方面板只拖高、不折叠。
    另注意分栏页签的 `.data-screen__body` 是 `inset: 0`，量「内容区左偏移」只能
    在非分栏页签上量，分栏页签看列表 `left`。
+9. **查询统计页三块也在页面内部，但右列是「一整块条件面板」**（2026-12-01 起）：
+   排版收口在 `views/screen/query/modules/QuerySplitLayout.vue`（`condition` / `result` /
+   `dock-extra` 三个插槽），页面只管左导航与两块屏边把手；**右抽屉上下沿写死**
+   （`top:104` / `bottom:50`），与左导航/其它页侧面板齐平。
+   三个必须记住的点：① 底抽屉用 `ScreenBottomDock` 时要用 `/deep/ .screen-bottom-dock__body`
+   把它的「居中 + 内边距」内容区改成满幅（它原本给空态占位设计），结果面板传 `plain`
+   否则双层描边，且**不要再写 title**（抽屉标题栏已经写了，重复出现两次就是用户说的「很怪」）；
+   ② **右抽屉只放检索条件**，「分析结果」指标条走 `ScreenBottomDock` 的 `title-extra` 插槽
+   （`StatMetricStrip` / `WarningSummaryCards strip`）—— 两块在 606 高的右抽屉里抢高度时，
+   条件区会被压到只剩一个字段（2026-12-01 用户实测「筛选条件只剩地块名称」）；
+   ③ 条件区用 `repeat(auto-fill, minmax(168px, 1fr))` 两列 + `stacked` 字段，
+   动作按钮排 `grid 2×2`、说明文字挂按钮 `title` 不占版面（页脚每省 30px ≈ 多露半个字段）。
+   ④ **自定义条件的每一行固定两行**（2026-12-02 用户反馈「排版很奇怪」后改的）：
+   第一行 = 序号 + [并且/或者] + 字段 + 删除，第二行 = 运算符 + 值（左缩 22px）。
+   别再把六个控件丢进同一个 `flex-wrap` 里 —— 那样「字段」用 `flex: 1 1 100%` 独占一行，
+   第一行只剩「序号 + 一个 —」，第三条行才轮到运算符/值，读起来就是散的。
+   ★ **运算符 / 关系符这两个 `ScreenSelect` 必须 `:clearable="false"`**：有值时它的
+   触发器右侧要让出 44px 给 ✕，108px 的运算符只剩约 20px 文字区，
+   「类似」被截成「类...」、「并且」被截成「并..」——而且「清除运算符」本来没有语义。
+   宽度是量出来的（canvas `measureText`）：运算符 120px（文字区 72px，最长「大于等于」要 40px）、
+   关系符 80px（文字区 32px，「并且」20px），别再按「看起来差不多」往下砍。
+
+**改完 `views/screen/index.vue` 的蒙版分支后务必硬刷新**（2026-12-01 踩过）：
+`views/screen/index.vue` 在大屏工程里是**路由级懒加载 chunk**，webpack-dev-server 的
+chunk 文件名不带内容 hash，浏览器会把旧 chunk 留在缓存里 —— 表现是「新页面版式出来了、
+但父组件里的蒙版/面板接线还是旧的」（用户看到的正是「面板变窄了、背后黑色渐变还是设计稿的
+560」）。Ctrl+Shift+R 一次即恢复；排查时先量一次实际宽度（左蒙版 = 导航宽 + 160），
+别急着改代码。
 
 **验证**：`node perf/verify-panel-layout.js http://localhost:3001`（65 条，真实拖拽 +
 蒙版偏移逐像素核对 + 数据管理左右拖宽折叠 + 刷新持久化 + 0 条未捕获异常）；
@@ -482,6 +512,165 @@ CORS 头再 reset 后补回。只清正文不改头时用 `response.resetBuffer(
 **取证方式**（比猜快）：`curl -H "Origin: http://localhost:3000" -H "X-Access-Token: <token>"
 -i -X POST -F file=@某.xlsx http://127.0.0.1:9802/api/land/data/import/errorReport`，
 看响应头里有没有 `Access-Control-Allow-Origin`——没有就是本条；有的话再查前端。
+
+### 3.16 `limit = 0` 表示「不限量」，但 Mapper 写成 `limit != null` 就会拼出 `LIMIT 0`（查询恒空）
+
+**症状**：详情接口里的子列表（台账 / 移交 / 竣工档案的「关联档案」）**一条都列不出来**，
+而同一行的计数列（`archive_count`）却是正常的正数；前端只显示「暂无档案」，
+用户表述成「识别到的档案不全 / 一个档案都识别不到」。
+
+**根因**：Service 用 `limit = 0` 表示「取消 LIMIT」（不限量），但 XML 里写的是
+`<if test="limit != null">LIMIT #{limit}</if>` —— **0 不是 null**，于是拼出 `LIMIT 0`。
+SQL 合法、无异常、结果恒为 0 行，最难查的一类「静默空结果」。
+`COUNT` 查询不带 limit，所以计数与列表会自相矛盾，这正是定性的抓手。
+
+**怎么做**：两处都要（只改一处，下一个人换个入口又会踩）
+
+1. Mapper：`<if test="limit != null and limit &gt; 0">LIMIT #{limit}</if>` —— `0` 与 `null` 同为不限量；
+2. Service：私有方法里把 `limit <= 0` 统一翻成 `null` 再传下去
+   （`Integer size = limit != null && limit > 0 ? limit : null;`）。
+
+**已修**：`ledger` / `handover` 两个模块的 `selectRelatedArchives` 与 `selectArchivesForPick`
+（2026-11-30）；`completion` 模块的 `resolveArchiveLimit` 恒返回正数，暂不受影响，
+但改那三处 `limit != null` 时请照同一条改。
+
+**回归用例**：`RoadAcceptanceLedgerDataTest#linkAndUnlinkArchive` /
+`#detailRelatedArchivesAreNotTruncatedToZero`、`RoadHandoverDataTest#linkAndUnlinkArchive`
+—— 它们断言「刚关联的那份档案必须出现在详情的关联档案列表里」，改回 `limit != null` 会立刻红。
+
+### 3.17 收发文「归档」列不能直接显示案卷状态（复用案卷时会把已归档的公文显示成「未归档」）
+
+**症状**：收发文管理里某条发文/收文归档成功（提示「已归入档案 DA-xxxx」），
+列表「归档」列却显示**未归档**；同页统计卡「已归档」又把它算进去了（卡片与行对不上）。
+
+**根因**：收发文归档会**复用同项目已有案卷**（`ArchiveServiceImpl#findReuseCaseFile`：
+先 `facility_id`、再 `crzdbh`），而复用分支 `appendFiles` **只追加卷内文件、不改旧卷状态**
+（《系统测试问题分级整改清单 20261109》§4 遗留第 9 条：「不覆盖既有卷」）。
+于是手工建的卷（如 `DA-2026-0005`）里已经有 2 个文件、`status` 仍是「未归档」。
+而列表/详情原来直接显示 `archiveStatus`（`t_archive.status` 的标量子查询）→ 行就写「未归档」；
+统计卡 / 「归档情况」筛选却是按 `archive_id IS NOT NULL` 计的 → 必然自相矛盾。
+
+**口径（用户 2026-12-01 确认）**：「归档」列回答的是**这条公文有没有归入案卷**，
+不是它所在案卷走到哪一步。`archive_id` 空 = 未归档；有值且案卷 `status=归档中`（空卷）
+= 归档中（P1-11 第 5 条：没实体文件不能假装已归档）；其余一律已归档。
+案卷的 未归档 / 审核中 属档案侧进度，到「档案管理 → 档案维护」看。
+
+**怎么做**：别在页面里就地判断，用两端各一份的唯一实现——
+管理端 `admin-client/src/views/land/document/constants.js` 的 `docArchiveText` / `docArchiveColor`
+（未归档必须返回 `undefined`，写 `'default'` 会白底白字，见 §3.9 同类坑），
+大屏 `stargis-client-web/src/views/screen/archive/constants.js` 的 `docArchiveText` / `docArchiveTone`。
+消费点：两端列表、「归档」标签、详情弹窗、收文流转弹窗（共 8 处）。
+改写这两处 helper 之前先看 `docs/模块实现说明/档案管理-实现说明.md` §7.7。
+
+### 3.18 定高面板里的长表单：提交按钮会被裁在面板外（「没有保存按钮」）
+
+**症状**：用户说「登记审核意见时看不到保存按钮，点不到、存不了」（2026-12-01 大屏「提级论证审批」页）。
+按钮其实在 DOM 里，只是**在面板可视范围之外，且没有滚动条**——页面看起来就是没有按钮。
+
+**根因**：`ScreenPanel` 是定高容器（`.screen-panel { overflow: hidden }`，body 只在 `scrollable` 时
+才会 `overflow-y: auto`）。把一长串 `<screen-field>` 直接塞进**没有 `scrollable`** 的面板里，
+内容超出面板高度就被裁掉，最后一个区块（通常正是提交按钮）最先消失。
+
+**怎么做**（两件事一起做，只做一件等于没修）：
+
+1. 表单拆成 `字段区（flex: 1 1 auto; min-height: 0; overflow-y: auto）` +
+   `操作条（flex: 0 0 auto，margin-top + padding-top + 细分割线）`，
+   操作条**不参与滚动**，永远贴在面板底沿（`EscalationRecordPanel` 的 `__body` / `__submit`）；
+2. 外层 `.xxx-panel { flex: 1 1 auto; min-height: 0 }`，否则它在面板 body（flex 列）里会被撑成内容高，
+   内部滚动区拿不到确定高度、照样把按钮顶出去。
+
+**别用「给面板加 `scrollable`」当修法**：按钮仍在滚动区末尾，用户还是得先滚到底才知道有按钮，
+反馈的问题（「没有按钮」）会原样复现。
+
+**自检**（不必起后端）：抽出 `screen-tokens` + `screen-mixins` + 面板/页面/表单三个组件的 `<style lang="less">`，
+用 `less` 编成一份 HTML，字段放多到溢出，Edge 无头截图看底部按钮是否仍可见。
+2026-12-01 实测：16 个字段溢出时按钮仍在面板底沿（`.tmp/audit-layout/` 是这次的临时脚本，未入库）。
+
+**同类风险点**：`admin-client` 那一侧右栏没有定高（页面级滚动），不受裁切——
+两端布局不同，**不要为了「保持一致」把大屏的定高改掉**。
+
+**同一个症状的第二种成因：布局组件「选不中」插槽里的面板，规则静默失效**（2026-12-02 查询统计结果表）。
+把一整块面板塞进「定高抽屉的内容区」时，如果尺寸是靠布局组件写一条后代/子元素选择器去管
+（`&__dock-slot > * { position: absolute; inset: 0; ... }`），**这条规则根本匹配不上**：
+插槽内容（`<slot name="result" />` 里放的面板）是**页签组件**编译出来的 vnode，
+落进 DOM 只带它自己的 `data-v-*`，**不带布局组件的 `data-v`** ——
+编译结果是 `.dock-slot > [data-v-布局组件]`，而面板身上是
+`data-v-ScreenPanel / data-v-QueryResultPanel / data-v-StatQueryView`。
+控制器、Vue、webpack 全都不报错，规则就是静静地不生效。
+
+后果与「百分比断链」完全一样、最难查：面板停在 `position: relative` + **内容高度**
+（实测 1155px），表格 20 行一路往下长（内部滚动区被撑成 1034px，滚轮不动、没有滚动条），
+分页条落到抽屉外 814px（看不见、点不到）—— 用户说的是「下方面板无法滚动和翻页」。
+
+做法（三条都要）：
+
+1. **尺寸由面板自己的根节点声明**，不要指望外层选它：
+
+```less
+/* QueryResultPanel.vue（面板自己） */
+.query-result {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;   // ScreenPanel 自带 1px 描边，content-box 会多出 2px
+  min-height: 0;
+}
+```
+
+   根节点的 class 写在组件自己的模板里，`data-v` 一定在身上，不依赖任何跨组件选择器。
+2. **槽位只负责「有确定尺寸」**：`.dock-slot { position: absolute; inset: 0 }`，
+   不再写 `> *`（写了也不会生效，留着会让下一个人以为它在起作用）。
+3. **Less 不接受 `.x /deep/ > *`**（编译报 `Unrecognised input`），所以「用 /deep/ 补一条」
+   这条路也走不通；`/deep/ .后代` 可以，`/deep/` 后面直接跟 `>` 不行。
+
+自检必须**真跑一次浏览器量几何**（静态看代码判断不出来，两条坑都不报错）：
+`node perf/verify-query-dock.js http://localhost:3001`（四个页签 / 28 条断言，脚本说明见 `perf/README.md`），
+判据三条：① 面板 rect == 槽位 rect；② `scrollHeight > clientHeight` 且 `scrollTop` 能被改成非 0；
+③ 分页条相对抽屉 `bottom` 为负（在框内）且第 2 页点得动（`activePage` 变成 2）。
+2026-12-02 实测（1920×1080 画布、k≈0.88）：槽位 1256×222.8、面板同尺寸、
+表格滚动区 clientH 132 / scrollH 1016、页脚在抽屉内 8px、四个页签翻到 2 页都正常。
+⚠ 该脚本会打印两条**环境既有噪音**并明确不算失败：`You have to install axios`
+（`main.js:100` 写成 `Vue.use(VueAxios, router)`，把 router 当 axios 传了 —— 与本次版式无关的旧账）
+和 `Uncaught (in promise)`（个别中台请求 reject 未 catch）。
+
+### 3.19 压缩包解压：能解到什么程度、哪几条守卫不能删
+
+**背景**：2026-12-03 起，附件（经营性用地 / 配套项目）与档案卷内文件上传时，
+可以勾选「解压压缩包」把 zip / rar / 7z 摊到当前分类下。**默认不勾**（业务口径）。
+2026-11 那份「服务端不解压」的结论（《业务相关问题整改清单1118》P2-12）已被这条需求取代，
+但它当初的顾虑（路径穿越、恶意包）现在由 `ArchiveExtractSupport` 的五条守卫承接，
+**删任何一条都等于把那个漏洞还回去**（守卫清单见该类的类注释，回归用例是
+`ArchiveExtractSupportTest` 8 条 + `ArchiveExtractControllerTest` 6 条「路径闸门」）。
+
+**入口与分工**（只有一处解压、登记仍走各自原入口）：
+- 接口 `POST /land/common/archive/extract`（`ArchiveExtractController`，权限 `land:data:attachment`
+  **或** `land:archive:add|edit`，`Logical.OR` —— 只写一个码必然把另一边全 403）；
+- 解压**不落库**，只把文件写到「压缩包所在目录」并回 `{files[], skipped[]}`；
+  附件由前端逐个调 `/land/data/attachment/save`，档案随 `/land/archive/add|edit` 一起提交。
+  写成「解压 + 落库」会复制两套业务校验（附件 bizKey / 档案末级类别），一改就漏。
+- 落盘目录**由服务端从 storePath 推导**（压缩包所在目录），前端不传路径 —— 传了就是新的穿越面。
+
+**三种格式的真实能力（别按宣传口径写文档）**：
+
+| 格式 | 实现 | 限制 |
+|---|---|---|
+| zip | JDK `ZipFile` | 无依赖；**必须先 UTF-8 再 GBK 试一次**，否则 Windows 打包的中文名会乱码或抛 `IllegalArgumentException` |
+| 7z | commons-compress `SevenZFile` | LZMA2 解码**依赖 `org.tukaani:xz`**（已显式引入）；缺了报「不支持的编码方式」 |
+| rar | junrar | **只支持 RAR4**；RAR5（WinRAR 5+ 默认）抛 `UnsupportedRarV5Exception` |
+
+**RAR5 的口径**：**不影响上传**（zip/rar/7z 依旧按普通文件保存），只有勾了「解压」才提示
+「当前仅支持解压 RAR4，可改用 zip / 7z」。所以别把 rar 从 `ALLOWED_EXT` 里删掉。
+
+**解压后的三态**（前端必须实现，否则用户会认为文件丢了）：
+1. 解出 ≥1 个文件 → 逐个登记/加行，**压缩包本身不留**；
+2. 解出 0 个（空包 / 全被白名单挡掉）→ 压缩包**按普通文件保留** + 说明原因；
+3. 接口报错（RAR5 / 包损坏 / 超上限）→ 同样保留压缩包 + 说明原因。
+
+**白名单是第二套上传通道**：`ArchiveExtractSupport.ALLOWED_EXTS` 必须与两个前端的
+`ALLOWED_EXT` 一致（三处同改），且 `FORBIDDEN_EXTS`（jsp/php/exe/bat…）永远不解 ——
+否则「单独上传不行、塞进 zip 就能进库」。
+
+**上限**：单次 300 个文件、单文件 200MB、单次总量 1GB；条目声明尺寸先判、写出过程再累计判
+（zip bomb 会撒谎），命中即中止并删掉半截文件。
 
 ---
 
@@ -572,6 +761,7 @@ git status --porcelain
 | `docs/模块实现说明/档案管理-实现说明.md` 等 | 各模块实现说明 |
 | `code/new/server/环境变量与敏感信息.md` | `.env` 机制、排查手册 |
 | `code/new/docs/文件预览-kkFileView接入说明.md` | 改文件预览 / 部署 kkFileView 前必读 |
+| `code/new/docs/附件与档案压缩包解压-实现说明.md` | 改「上传时解压压缩包」这块前必读（守卫清单 / 三种格式的真实能力 / 真机验收清单） |
 | `code/new/stargis-client-web/src/components/screen/README.md` | 大屏组件库契约 + 已知坑（**写大屏必读**） |
 
 ---
@@ -710,3 +900,21 @@ git status --porcelain
 | 2026-11-23 | **新增 §3.14 + 配套枚举扩档（旧库全量数据迁移）** | 把旧库 `nutzwk_ywk` 的 847 条地块 / 1433 条配套整理成两份可直接导入的 Excel（`docs/参考资料/旧系统迁移/新系统导入Excel/`），过程中发现旧库枚举列是自由文本、有 323 处「标准值之外但确有其事」的写法。口径定为**保留原值 + 原值补进允许取值**（清空会让首页立项率/开工率/资金到位率分母变小 → 指标静默失真）。改动：① `FacilityImportField` 扩 `PTSSLB/JSXX/DLDJ/ZJLY/ZJLSQK/PROGRESS_STATUS` 六个数组 + `zjlsqkAliases()`（落实→已落实、否→未落实）+ dldj 补「次干路/支路→次干路、支路」；② 新增 `sql/data/18_legacy_option_extend.sql`（**只补缺项、不删既有项**，新建 `land_zjly`/`land_zjlsqk`/`land_pfzt` 三个字典，已在远程库执行，三条守卫查询 0 行异常）；③ `FacilityFormModal.vue` 六列下拉全部改走字典（`FACILITY_DICT_OPTIONS`）+ 同源兜底数组，管理员此后可在「数据字典」里自己加项；④ 新增测试 `legacyOptionValuesFromOldDatabaseImportAsIs`，并同步 `confirmedDistrictFunctionAreaAndRoadLevelDefinitionsStayAligned` 的道路等级期望值。验证：`mvn -pl jeecg-module-land -am test -Pit -Dtest=FacilityImportTest,LandImportTest` → **30 个用例 0 失败**；`verify-sfc`（65 个 .vue）+ 改动文件 `eslint --no-ignore` 通过；两份 Excel 反读校验（必填/手机号/枚举/文件内重复/日期数值）**0 错误**，余 8 条孤儿配套需中心核对宗地编号。 |
 | 2026-11-24 | **修「配套列表的整体进度与详情『配套流程』不同步」** | 现象：大屏列表「整体进度」恒 0%，详情页签却显示 17%。根因是三个数各算各的：① `GET /land/data/facilityAdmin/list` 直接返回 `Facility` 实体、**根本没有 `processStat`**，前端 `progressOf()` 只能兜底 0%；② `/byLand` 的 `summarize` 把**已填报的记录**当分母（4 条全完成 = 100%）；③ `/processTree` 用「全部启用环节」当分母（4/24 = 17%）。收口：`FacilityAdminServiceImpl` 抽出内部类 `Skeleton`（六大阶段 + 全部事项）作为分母的唯一定义，`queryProcessTree` / `queryByLand` / `queryPage` 三处共用；`queryPage` 用一条 `pt_id IN (...)` 按页补 `processStat`（`Facility` 新增 `@TableField(exist=false)` 非表字段），`stageStatus` 同口径并补 `itemCount`（未填报按「未开启」计入分母）。管理端「环节进度」格文案由「已完成 x / 已填 y」改为「已完成 x / 共 N」（已填数收进悬浮提示），避免「17% 的条 + 4/4」自相矛盾。回归：`DataManagementTest#listProgressMatchesProcessTree`（列表 / `byLand` / 流程树三个百分数必须相等）。验证：`DataManagementTest` 40 用例全绿、`verify-sfc` 65 文件通过；全量 352 用例余 11 条失败经 stash 前后对照确认**与本次改动无关**（档案四类的基线快照/关联用例 + MVT 性能用例，属真实库数据漂移与机器时延）。 |
 | 2026-11-24 | **新增 §3.15 + 修两类导入错误回执的跨域下载** | 真机点「下载错误回执」报 `blocked by CORS policy: No 'Access-Control-Allow-Origin'`。根因不是跨域没配，而是下载方法里 `response.reset()` 按 Servlet 规范会把过滤器先加好的跨域头一起清掉（预览接口返回 JSON、不 reset，所以一直正常；模板下载走 window.open、不做 CORS 校验，也只有回执这种 `fetch + blob` 会中招）。新增 `DownloadResponseSupport.resetKeepingCors()`（`land/common/util`），经营性用地 / 配套两个回执的 `writeWorkbook` 与 `writeJsonError` 一并改用；`ImportErrorReportControllerTest` 补 3 个用真实 `CorsFilter` 的用例（改回 `reset()` 立刻红）。 |
+| 2026-11-30 | **大屏经营性用地列表补「配套数 / 附件数 / 变更次数」，配套齐全改「未填」** | 现象：数据管理 → 经营性用地列表里这四列几乎整列是「—」（用户反馈「未显示」）。根因分两类：① **后端从来没返回过这三个聚合值** —— 列表接口返回的是 `t_land` 实体本身，配套在 `t_supporting_facilities`（按 `crzdbh` 关联）、附件在 `t_land_attachment`、变更在 `t_data_change_log`；旧的 `LandEntryPanel#fillCounts` 只在「按编号精确筛出一条」时补配套数，其余一律「—」。改为 `LandAdminServiceImpl#fillListCounts` 按**当前页**批量算：配套走新增的 `LandMapper#selectFacilityCountByCodes`（`COALESCE(delFlag,'0')='0'`，与「有无配套」筛选同口径；`selectOptions` 那行子查询缺 delFlag 的问题不在本次范围），附件复用 `ILandAttachmentService#countByBiz`，变更走新增的 `DataChangeLogMapper#selectCountGroupByBiz`，一页恒定 3 次往返；`Land` 加三个 `@TableField(exist=false)` 字段（同 2026-11-24 `Facility.processStat` 的做法），查不到写 **0 而不是 null**（0 = 确实没有，null = 没算出来，前端必须分得开）。② 「配套齐全」是 `t_land.ptsfqq` **数据本身稀疏**（857 条有效宗地仅 35 条有值），有值渲染是/否标签、空值显示「未填」。**连带修两处**：① 三个聚合值会被 `ChangeLogSupport` 的反射 diff 当成字段变更（详情现算了值、提交体是 null）→ 每次编辑凭空多 3 条假履历，已加进 `SKIP_FIELDS`；② 「变更次数」列宽 60 把表头截成「变更次」，改 70 并把 `min-width` 同步到 1350（列宽和 = min-width）。回归：新增 `DataManagementTest#landPageFillsFacilityAttachmentAndChangeCounts`（有配套=1、无配套=0 而非 null、新增留痕使变更次数≥1、详情同口径），`DataManagementTest` **41 用例全绿**；全量 356 用例余 11 条失败，`git stash` 前后对照确认**与本次改动无关**（与 2026-11-24 记的是同一批：档案四类基线快照/关联 + MVT 性能）；两端 `verify-sfc`（大屏 114）与改动文件 `eslint --no-ignore` 通过。 |
+| 2026-11-30 | **大屏经营性用地操作列去掉「操作记录」，入口收进详情页签** | 用户要求：操作列不再放「操作记录」，入口留在详情弹窗的「操作记录」页签。改 `LandTable.vue`：操作列只留 `详情 / 编辑 / 移除`（与 `FacilityTable` 既有的「行内只留详情一个查看入口」口径一致）；`history` 事件**保留**——「变更次数」列仍可点，点了同样落详情弹窗的「操作记录」页签，所以 `LandEntryPanel` 的 `@history` 无需改动。列宽 200 → 170、`min-width` 1350 → 1320（170 = 三个两字链接 3×30 + 2×12 间距 + 24 内边距 = 138 再留 32px 余量，目的是不折行——折行会把整张表行高撑高）。**同批修零值可读性**：配套数 / 附件数 / 变更次数的 `0` 原来用 `--screen-text-mute`(#4a7396)，深底上单看一个「0」几乎看不见（真机截图实测会被当成「这列又空了」，与上一轮要修的观感是同一种），改用新增的 `__zero` 类（次级文本色 #66afd4 + 等宽数字）：看得清又明显弱于可点的「N 个 / N 次」；白色主文本不可取——857 条里 853 条附件数都是 0，满屏亮白反而喧闹。真机核对（`perf/shot-data-layout.js` + 一次性 CDP 脚本，用完即删）：操作列文案 = `详情编辑移除`（不折行、无横向滚动）、详情弹窗页签 = `基本信息 / 附件 / 操作记录`、操作记录页签正常渲染字段级变更表；`eslint --no-ignore` + `verify-sfc`（114 文件）通过。 |
+| 2026-11-30 | **修「大屏端环节进度无法上传附件」** | 现象：大屏「数据管理 → 配套附件管理 → 上传附件」把归属类型选成「环节进度」后，选完宗地**配套下拉永远是空的**，环节选不到，自然传不了文件（1118 报告的 REG-02 里，上一轮只修了权限域，这一半一直没修）。根因是 `AttachmentUploadModal` 把 `ScreenSelect` 的 change 第二参数当业务行用：`ScreenSelect#normalizedOptions` 会把每个选项包成 `{ value, label, disabled, raw: item }`，`handleSelect` 抛的是 `$emit('change', option.value, option.raw)` —— 所以第二参数是**整个选项对象**，而本弹窗的业务行嵌在它的 `raw` 上，`raw.crzdbh` 恒为 `undefined` → `loadProcessFacilities()` 一次都没被调用。收口：新增 `rowOfOption(options, value, raw)`（按 value 回查本地 options 优先、再退回事件参数那一层）与 `labelOfOption()`，`handleProcessLandChange` / `handleObjectChange` 全部改走它。**连带修**：归属名称原来也被读成 `undefined` —— 环节的 `bizKey` 存成 `" / "`、宗地/配套存成空串（`bizKey` 是附件列表里「这条挂在哪」的展示列），现在分别落到 `阶段 / 环节`、`名称（编号）`（与后端 `withCode` 同口径），服务端补位的占位项退回下拉文案不再为空。回归：`.tmp/check-process-upload-cascade.mjs` 按 `ScreenSelect` 真实契约跑 4 组断言（级联第一跳必须拉到配套、三条归属名称路径、占位项不崩），改前 6 项红 / 改后 11 项全绿；`node scripts/verify-sfc.js`（114 文件）与改动文件 `eslint --no-ignore` 通过。踩坑契约已写进 `stargis-client-web/src/components/screen/README.md` 第 14 条。 |
+| 2026-11-30 | **大屏「环节进度」上传：补级联竞态守卫 + 把「全不可选」说清** | 真机反馈两处：①「所属环节全是灰的、点不动」；②「有时候选了宗地，配套下拉却是空的」。①**不是 bug 是设计约束**：`t_land_attachment.biz_id` 对环节必须是 `t_facility_process.id`，没录进度的环节没有这个 id（后端也会拒「环节进度不存在或已被删除」）；旧系统同样是「先有 `process_status` 行才有 `fileUrl`」（需求文档 §2 的 process_status 字段表），所以口径不变，改的是**把出路写在界面上**——新增 `facilityEmptyText` / `objectEmptyText` / `processAllUnregistered`：配套空下拉按「未选宗地 / 查询中 / 该宗地还没有配套项目」分开说，环节候选全不可选时给一行提示（可先传到「配套项目」下，材料类型相同；或先录入进度）。②**是真 bug**：级联每一跳都是「先清空 + 异步拉」，先发的请求后到会覆盖后一次的结果（典型：A 宗地无配套且慢、B 宗地有配套且快 → B 的列表先显示、随后被 A 的空结果清空）。收口：新增 `beginRequest / isLatest / invalidateRequests`（每路候选一个递增序号，只采纳最后一次响应、连错误提示一起丢；打开弹窗与换归属类型时把序号整体推进一格作废在飞请求），四处加载器（宗地 / 配套 / 环节 / 通用对象）全部接入。回归：`.tmp/check-process-upload-cascade.mjs` 扩到 **21 条断言**（含「先发后到」两个方向的时序模拟、空态与全禁选判定），改前 6 红 / 改后全绿；`verify-sfc`（114 文件）与改动文件 `eslint --no-ignore` 通过。坑已登记进 `screen/README.md` 第 15 条。 |
+| 2026-11-30 | **大屏附件上传：「环节全不可选」时一键改挂到配套项目** | 用户确认走「按配套项目上传」这条路（不自动补进度行、不改统计口径）。原先改挂靠点要自己重走「选宗地 → 选配套」，而这两步刚做完；现在环节候选全不可选时，提示行右侧多一个行内动作「改传到该配套项目」——`switchToFacilityUpload()` 把 `bizType` 换成 facility、`bizId` 定为那条配套（`pickedName` 直接取配套下拉的「名称（编号）」，与后端 `withCode` 同口径），清掉环节级联状态并按该配套重载材料类型与目录，用户只需重选材料类型。与 `handleBizTypeChange` 的区别写在方法注释里（那个是手选类型必须全清，这个是带着配套换挂靠点）。回归：`.tmp/check-process-upload-cascade.mjs` 加第 7 组 6 条断言（类型/主键/名称/级联清空/类型重载/目录展开），合计 **27 条**全绿；`verify-sfc`（114）与改动文件 `eslint --no-ignore` 通过。 |
+| 2026-11-30 | **新增 §3.16 + 修「台账/移交详情的关联档案被 LIMIT 0 查空」+ 台账「状态资料矛盾」可全库识别** | 用户反馈「道路验收移交台账里识别到未归集的档案不全（状态已移交，但移交单/养护协议/移交文件尚未归集）」，查出两件事：① 上一轮为去掉「只取前 50 条」把详情接口改成传 `limit = 0`，而 Mapper 写的是 `limit != null` → 拼出 `LIMIT 0`，**关联档案恒为空**（`archive_count` 却是正常正数，正好是定性抓手）；Mapper 改 `limit > 0` 才拼 LIMIT + Service 把 `limit <= 0` 翻成 null，台账/移交两处同修，回归用例 3 条。② 那条「已移交却缺移交凭证」的判定原来只在前端行内小字里，识别范围 = 当前页、数不出总数、导不出去；现在下沉成 `materialConflict=handover|acceptance|any` 查询条件（列表/统计/导出同一段 WHERE），`/stat` 多返 `handoverMissingCount`，大屏列表标题栏给「N 条已移交缺移交凭证」芯片可一键筛全（实测线上 86 条已移交里 83 条缺凭证）。文档：`docs/模块实现说明/道路设施验收及移交资料台账管理-实现说明.md` 第十六章 |
+| 2026-11-30 | **竣工验收历史档案：扫描件关联由 1:1 改为 1:N（加 `t_completion_archive_link`）** | 用户反馈「一个项目涉及多个档案，但只能关联一个」。根因：清单 §6.2.7 只给了 `t_completion_archive.archive_id` 一列（单值指针），关联第二份就覆盖第一份；同时 `archive_count` 数的是「同项目候选档案数」却被界面显示成「扫描件 N 份」，造成「列表说 3 份、实际只能挂 1 份」。改法：新建关联表（`uk_cal_pair` 防重、`is_primary` 标主扫描件），`archive_id` 保留为「主扫描件」、`archive_count` 纠正为「已关联份数」，两者由 `syncArchivePointer` 维护三条不变式（恰好一个主扫描件 / 指针=主扫描件 / 份数=有效关联数）；主扫描件被取消时自动提升剩余一份。接口新增 `POST /linkArchives`（逗号分隔，幂等）、`POST /primaryArchive`，`/unlinkArchive` 增加可选 `archiveId`（兼容旧的「取消全部」）。两端详情改为「已关联表（设主/取消）+ 候选表多选关联选中(N)」。线上已执行建表与 4 条存量回填（核对全 consistent）。文档：`docs/模块实现说明/档案管理-实现说明.md` 五·B 节 |
+| 2026-11-30 | **竣工验收历史档案（大屏）详情弹窗改三页签 + 固定高度** | 用户反馈「布局太奇怪、滚动条很长」。根因：18 项参建字段（两列）+ 数字化 + 两张扫描件表纵向堆叠，一屏放不下，操作条被挤出可视区。改：基本信息（三列）/ 数字化（进度条+告警）/ 关联扫描件（已关联表 + 候选表各 max-height 210 表内滚）三页签；**弹窗固定 580px，切页签高度不变**，超长内容只在页签内容区滚动。两个坑记进模块文档：① 高度必须用 px 不能用 vh（大屏是 1920×1080 定尺画布 + transform: scale(k)，vh 取的是真实视口）；② `ScreenLoading` 根节点直接渲染插槽（无内层包装），要 `/deep/ .screen-loading { display:flex; min-height:0 }` 才能让 `flex:1` 生效。顺带删掉页头那个语义含糊的全局「取消关联」（1:N 下容易误读成「取消全部」，逐份取消已在行内） |
+| 2026-12-01 | **新增 §3.18 + 修「审核意见登记没有保存按钮」** | 用户反馈大屏「提级论证审批 → 登记审核意见」看不到保存按钮、点不到、存不了，并要求去掉页面上过多的说明文字。① 真因是版面：右栏 `ScreenPanel` 是定高容器（`overflow: hidden`），登记表单是纵向 flex、比面板高，最后一行「保存登记 / 清空」被裁在面板下沿之外且没有滚动条 —— 拆成 `__body`（`flex:1 1 auto; min-height:0; overflow-y:auto`）+ `__submit`（`flex:0 0 auto` 常驻底部），外层 `.record-panel` 补 `flex:1 1 auto; min-height:0`；**没有**改成给面板加 `scrollable`（那样按钮仍在滚动区末尾，问题会原样复现）。② 按「让布局解释」原则精简：页头 4 句口径 → 一行、删掉面板顶部黄框提示与两处 tip（快捷短语 / 办理状态改为只显示「当前 X」的值）、区块小字只留计数、每条空状态各删一句「下一步提示」。两端同步（admin-client 右栏是页面级滚动、不受裁切，只做文字精简不动结构）。验证：两端 `verify-sfc`（115 / 66 文件）+ 改动文件 `eslint --no-ignore` 全绿；另用真实样式编的静态页 + Edge 无头截图确认「16 个字段溢出时按钮仍在面板底沿」。 |
+| 2026-12-01 | **查询统计改「左右下三块抽屉」（§3.12 第 9 条）** | 用户反馈「查询统计页面应该也改为其他页面那种左右下三块抽屉的布局」。改前是「左侧 200 二级导航 + 一整块内容区」，条件 / 分析结果 / 结果表纵向叠满，中间那块地图被完全盖住——而「定位」正是本页唯一的地图交互，等于看不见自己定位到了哪。改后与首页 / 地图管理 / 配套分析管理 / 数据管理同一套版式：左抽屉 = 页签导航（200，160~340 可拖宽、可折叠）、右抽屉 = 检索条件 + 分析结果（400，320~620）、底抽屉 = 结果表（360 高，240~780，可折叠成 47px 底条），中间留出地图。落点：`components/screen/panelLayout.js` 新增 `query` 默认值；新增 `views/screen/query/modules/QuerySplitLayout.vue`（`condition` / `result` 两个具名插槽 + 右抽屉拖宽条 + 底抽屉，右抽屉 `bottom` 跟着底抽屉高度算，折叠位移用 `panelSlideDistance`）；`query/index.vue` 改为只管左抽屉与两块屏边把手，`.query-screen__body` 改 `inset: 0` + `pointer-events: none`（中间留给地图）；四个页签（StatQueryView / AdvancedQueryView / WarningQueryView + 内部 WarningFilterBar / QueryConditionBuilder / StatSummaryPanel / QueryResultPanel / WarningResultPanel）改为「往两个插槽里填内容」：条件字段改 `stacked` + 单列（四百宽抽屉里横排标签会把控件挤成一条缝）、指标与四色卡改 `auto-fill` 自适应列数、条件构造器一行拆成「序号+关系符 / 字段 / 运算符+值+删除」三段、结果面板加 `plain` 变体（底抽屉已有底图，不能再套一层边框）；`views/screen/index.vue` 的氛围蒙版新增 `query` 分支。行为未改：`resetFilters` / `applyDrill` 契约、导出、定位、详情弹窗、深链页签白名单全部照旧；顺带按 AGENTS §5 把两处过长的说明文字各删一半。验证：`node scripts/verify-sfc.js` 116 文件全过、改动文件 `eslint --no-ignore` 无告警；因真实前端需登录中台，另用静态样张（抽 SFC 的 less 真编译 + 等价 DOM + 无头 Edge 截图，`.tmp/query-layout/`，未入库）核对三块位置 / 宽度 / 折叠后滑得干净 / 中间地图可见 |
+| 2026-12-01 | **查询统计右抽屉返工：条件两列 + 指标移到底抽屉标题行（修「条件只剩一个」「结果表标题重复」）** | 用户实测反馈三点，逐条处理：① **筛选条件只剩「地块名称」**——条件区与「分析结果」面板在 606 高的右抽屉里抢高度，条件 body 只剩约 120px；改法是把指标挪走（见②）并给条件区两列排布 `repeat(auto-fill, minmax(168px, 1fr))` + `stacked` 字段，右侧页脚四个动作改 `grid 2×2`、说明文字挂按钮 `title` 不再占版面，底抽屉默认高度 360→300（能装下的先给条件区，装不下时拖高随时可调）；② **分析结果占地方**——新增 `StatMetricStrip.vue`（两行一格、11~12 个指标总宽约 640）挂到 `ScreenBottomDock` 新增的 `title-extra` 插槽（折叠成 47px 底条时不渲染），预警页用 `WarningSummaryCards` 的 `strip` 模式复用四档配色；`QuerySplitLayout` 增加 `dock-extra` 透传插槽；③ **结果表标题出现两次**——底抽屉标题已写「查询结果 / 配套查询结果」，面板侧 `title` 默认改空并在 `plain` 时关掉标题前竖条（`QueryResultPanel` / `WarningResultPanel` 同步）。指标格式化收口到 `query/constants.js` 的 `metricText` / `metricUnitText`，`StatSummaryPanel` 保留为「面板形态」备选但共用同一份格式化。验证：`node scripts/verify-sfc.js` **117 文件全过**、改动文件 eslint 无告警；静态样张（`.tmp/query-layout/`）复跑确认条件两列、页脚 2×2、指标条 11 格无裁切、320px 最窄抽屉仍可读。**vignette 未跟着面板变**（用户第二条反馈）另行排查：代码侧 `vignetteLayout` 早已包含 query 分支，实测用户在跑的是旧懒加载 chunk（左蒙版仍 560 = 设计稿，而非 200+160），处理与坑记进 §3.12 末尾「改完 index.vue 的蒙版分支后务必硬刷新」 |
+| 2026-12-02 | **修「拖底抽屉，右抽屉跟着变矮」（右抽屉上下沿写死）** | 用户实测：拖高下方结果抽屉时，右侧条件面板被一起压矮、底沿永远贴着底抽屉顶边。根因是我把右抽屉的 `bottom` 算成了「屏边 50 + 底抽屉高度 + 20」——而首页 / 地图管理 / 配套分析管理三页的侧面板从来都是**固定上下沿**（`top:149 / bottom:50`），压根不理会下方面板多高，靠 `ScreenBottomDock` 的 `left/right-inset` 天然避让、两者根本不重叠。改：`QuerySplitLayout` 的 `sideStyle` 只保留折叠位移，去掉 `bottom` 计算（连带删掉 DOCK_BAR_HEIGHT / DOCK_BOTTOM_OFFSET / SIDE_DOCK_GAP 三个常量与 bottom 过渡）；`.query-split__side` 写死 `top:104 / bottom:50`；左页签导航也从 `bottom:40` 改 `50`，整页三块底沿一条线（与其它页侧面板同口径）。验证：`verify-sfc` 117 文件全过、eslint 0 告警；静态样张新增 `dock-tall` 变体（底抽屉 500 高）逐像素确认右抽屉仍 104..1030 满高、页脚按钮落在抽屉底沿而不是贴着底抽屉 |
+| 2026-12-02 | **修「查询结果表格不能滚动、也翻不了页」** | 用户反馈底抽屉里的结果表把 20 行全铺开、分页条不见、也滚不动。根因是高度链断了：结果面板的高度原来靠 `height: 100%` 逐层传（抽屉内容区 → 槽位 → 面板），链路上任何一层拿不到确定高度（ScreenBottomDock 的内容区默认是 flex 居中、或被别的规则改了 display）就静默失效 → 面板退回**内容高度**，表格一路往下长，分页条被抽屉 `overflow: hidden` 裁在可视区外，控制台无任何报错。改法：槽位与面板都改成**绝对定位铺满**（`.query-split__dock-slot { position:absolute; inset:0 }` + `> * { position:absolute; inset:0; box-sizing:border-box; min-height:0 }`），面板高度与内容多少彻底解耦：head / body / footer 内部按 flex 分，body 滚动、分页条永远贴在抽屉底沿。验证：`verify-sfc` 117 文件全过、eslint 0 告警；静态样张加 `getBoundingClientRect()` 探针（headless Edge `--dump-dom` 读回）确认「面板 777..1030 = 内容区 777..1030」「页脚 948..1029 落在框内」。坑记进 §3.18 末尾（同一症状的第二种成因）。**另注**：用户截图里右抽屉底沿仍在 ~640（= 50 + 底抽屉高 + 20 的旧公式），说明浏览器跑的还是 12-01 那版懒加载 chunk —— 12-02 上午的「右抽屉上下沿写死」修复没生效，已提示硬刷新 |
+| 2026-12-02 | **更正上一条：「查询结果表格滚不动 / 翻不了页」的真因是选择器选不中插槽内容，修法改为面板自己铺满** | 用户再次反馈同一个问题，说明上午那条修复**实际没生效**。真机探针（`node .tmp/probe-query-dock.js http://localhost:3001 "/screen?menu=query&tab=land"`，CDP 量 rect）证明：`&__dock-slot > *` 编译成 `.query-split__dock-slot > [data-v-7cbeef64]`，而插槽里的面板（页签编译出来的 vnode）只带 `data-v-ScreenPanel / QueryResultPanel / StatQueryView`，**这条规则从未匹配**（上午的「静态样张」没有 scoped 属性，所以看不出来）。于是面板仍是 `position: relative` + 内容高度 1155px，抽屉内容区只有 253px → 表格滚动区被撑成 1034px（滚不动、无滚动条）、分页条掉到抽屉外 814px。改法：尺寸由**面板自己的根节点**声明（`QueryResultPanel` 的 `.query-result`、`WarningResultPanel` 的 `.warning-result` 加 `position:absolute; inset:0; box-sizing:border-box; min-height:0`），槽位只保留 `position:absolute; inset:0` 并删掉那条死规则（Less 也不接受 `.x /deep/ > *`，编译报 Unrecognised input）；三个页签里 `&__result { flex:1 1 auto }` 属死声明，一并删掉换注释。验证（真机，1920×1080、k≈0.88）：经营性用地 / 配套两个页签 `scrollable=true`（scrollTop 可到 200）、`pagerInsideDock=true`（页脚在抽屉内 8px）、点第 2 页 `activePage=2`（857 / 1377 条）；预警页签面板同样铺满（1233×230.7）；收起→展开抽屉后尺寸自愈（panelH 0 → 222.8）。`verify-sfc` 117 文件全过、eslint 0 告警。§3.18 末尾已按真因重写。**同一类风险**：任何「布局组件用子选择器去管插槽内容」的写法都不成立，尺寸必须由内容自己声明 |
+| 2026-12-02 | **修右抽屉「自定义条件」排版散乱 + 运算符被截成「类...」（§3.12 第 9 条④）** | 用户反馈右侧检索面板「排版很奇怪，下拉框内容显示不全，比如类似显示成 类...」。实测（CDP 量）：运算符 `ScreenSelect` 带清除钮，有值时触发器右侧要让出 44px 给 ✕，108px 的控件只剩约 20px 文字区 → 「类似」被 ellipsis 成「类...」、「并且」成「并..」；而条件行原来是六个控件塞进一个 `flex-wrap`，`字段` 用 `flex: 1 1 100%` 独占一行，第一行只剩「序号 + 一个 —」，运算符/值/删除掉到第三行 —— 看着就是散的。改法：① 每条条件固定两行（序号+[关系符]+字段+删除 / 运算符+值，第二行左缩 22px），删除钮改 `square`；② 运算符与关系符 `:clearable="false"`（清除运算符无语义），宽度按 canvas `measureText` 量出来定：运算符 120px（文字区 72，最长「大于等于」40）、关系符 80px（文字区 32，「并且」20）；③ 去掉「只有『字段+值』都填了的条件才参与查询」那行说明（条件串预览已经实时说明这件事，符合「让布局解释」）；④ 「当前筛选」改 `nowrap` + 文案挂 `title`，不再把「全部清除」挤到第二行；⑤ 条件串标签从「条件串（仅供核对，不发给后端）」缩成「条件串」+ title。验证：`perf/verify-query-dock.js` 四页签 28/28 仍全过、`verify-sfc` 117 文件过、eslint 0 告警，右抽屉 2x 放大截图逐项核对。**踩坑记录**：改了 `QueryConditionBuilder.vue` 后 webpack-dev-server 的热更新**没有重编这个模块**（日志有 `Compiled`，但浏览器里 CSS 仍是旧值，`Set-Content` 改写与 `touch` 都无效）——重启 dev server（换端口起一个新实例）一次即生效；表现是「代码明明改了、页面纹丝不动」，别反复改代码。 |
+
+| 2026-12-03 | **新增 §3.19 + 附件/档案上传支持解压 zip / rar / 7z（可选，默认不解压）** | 需求：经营性用地、配套项目附件与档案卷内文件上传时支持压缩包，并可选择把包内文件解到当前分类下（开关默认关）。实现分三块：① 后端新增 `ArchiveExtractSupport`（`land/common/util`）+ `POST /land/common/archive/extract`（`ArchiveExtractController`，权限 `land:data:attachment` 或 `land:archive:add` / `edit`，`Logical.OR`）：zip 用 JDK `ZipFile`（先 UTF-8 后 GBK，Windows 包中文名不乱码）、7z 用 commons-compress `SevenZFile`（+`org.tukaani:xz`，LZMA2 必需）、rar 用 junrar（纯 Java，**仅 RAR4**，RAR5 给"改用 zip/7z"的可执行提示且不影响上传）；解压只把文件拉到**压缩包所在目录**并回 `{files[], skipped[]}`，不落库——附件仍走 `/land/data/attachment/save`、档案仍随 `/land/archive/add` 或 `/edit` 提交，两个模块的业务校验一行没动。三条守卫：条目名只取最后一段 + 落盘名重新生成（路径穿越失效）、FORBIDDEN_EXTS（jsp/php/exe…）+ 上传白名单双过滤（防止"塞进 zip 就能进库"）、数量/单文件/总量三道上限且写出过程累计判（zip bomb 会撒谎声明尺寸）。② 四个前端入口加开关并实现「解压成功不留压缩包 / 失败或零解出则按普通文件保留 + 说明原因」三种态：管理端 `AttachmentUploadModal` `ArchiveFileTable`、大屏 `AttachmentUploadModal` `ArchiveFileTable`；新增 `src/api/land/archiveExtract.js`（大屏走 `javaPostAction`）。③ 回归：`ArchiveExtractSupportTest` 8 例（拉平/重名加序号/穿越名与 jsp 被拦/GBK 包/7z/RAR 坏包文案/300 上限）+ `ArchiveExtractControllerTest` 6 例（入口路径闸门）全绿；两端 `verify-sfc`（68 / 119）+ 改动文件 `eslint --no-ignore` 通过；顺带把 4 个之前不在自检清单里的文件登记进 `scripts/verify-sfc.js`。**遗留**：真实 RAR4 样本需在部署环境各传一次（junrar 只读不写，测试里造不出合法 rar）。 |
+| 2026-12-08 | **修「Windows 打的 GBK 中文名 zip 解不出来」（§3.19）** | 回归时 `ArchiveExtractSupportTest#extractGbkNamedZipFallsBackToGbk` 红，报「压缩包无法解析（invalid CEN header (bad entry name)）」。真因不是包坏了：JDK 11.0.19+ 把条目名编码校验提前到开包阶段（`ZipFile$Source.checkUTF8` → `initCEN`），GBK 字节过 UTF-8 校验直接抛 `java.util.zip.ZipException`；而 `readZip` 只把 `IllegalArgumentException` 当作「字符集猜错、换 GBK 再试」的信号，`ZipException` 落进通用 catch 被当成包损坏 —— 于是 Windows 资源管理器 / 老 WinRAR 打的 zip 一律解不出来。改法：`catch (IllegalArgumentException \| ZipException e)` 同走 GBK 重试（真损坏的包在 GBK 那遍仍会报错，文案不变）。验证：`mvn -o -pl jeecg-module-land -am test -Pit -Dtest=ArchiveExtractSupportTest` → **8/8 全绿**，`ArchiveExtractControllerTest` 6/6 全绿。 |

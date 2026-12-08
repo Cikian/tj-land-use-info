@@ -30,3 +30,8 @@ miiddle
 BKService
 ## 运行期本地上传目录（TJ_UPLOAD_PATH 默认 ./upFiles，含真实业务文件，不入库）
 server/upFiles/
+## 一次性探针 / 截图脚本（AGENTS §3.18 等条目里记为「用完即删、未入库」的
+#  .tmp/xxx 脚本）。它们依赖当次会话的运行环境，留着只会让下一个人以为能直接跑。
+**/.tmp/
+## 大屏工程根目录的一次性截图产物（要留证据的截图放 perf/shots/，见 perf/README.md）
+stargis-client-web/shot-*.png

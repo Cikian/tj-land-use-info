@@ -11,8 +11,11 @@
     ★ 目录名就是材料类型名：材料类型码本来就存在附件的 file_type 里，
       所以整棵树是「该业务对象下实际有附件的材料类型」这一个**派生结果**，
       没有任何需要单独维护的目录数据，也就不可能出现「目录与附件不一致」。
-    ★ 空类型不进树（后端 /attachment/tree 只返回有文件的类型），
-      所以这里不需要处理空分组。
+    ★ 空类型在**附件管理页**不进树（后端 /attachment/tree 只返回有文件的类型）；
+      但**配套详情**的附件页签会把材料清单里还没有文件的那几类也列出来
+      （空分组由详情拼出来，见 FacilityDetailModal 的 attachmentGroups）——
+      详情要回答的正是「这个项目缺哪类材料」，缺的那几类必须看得见、点得进去传。
+      所以本组件要能渲染 0 个文件的分组。
 
     ★ 上传入口就在分组头上：「上传到该类型」→ 材料类型自动定死，
       用户不需要在下拉里选类型（这是本次需求的核心便利点）。
@@ -31,7 +34,7 @@
       remove (file)    删除附件
   -->
   <div class="type-group">
-    <div class="type-group__head">
+    <div class="type-group__head" :class="{ 'is-empty': !fileCount }">
       <button
         type="button"
         class="type-group__toggle"
@@ -45,7 +48,7 @@
       </button>
 
       <span class="type-group__badge">
-        {{ group.fileCount }} 个 · {{ formatSize(group.totalSize) }}
+        {{ fileCount }} 个 · {{ formatSize(group.totalSize) }}
       </span>
 
       <span v-if="editable" class="type-group__ops">
@@ -61,7 +64,9 @@
     </div>
 
     <ul v-if="expanded" class="type-group__files">
-      <li v-for="file in group.files" :key="file.id" class="type-group__file">
+      <!-- 空目录不是异常：材料清单有 13 类，绝大多数项目只会有其中几类 -->
+      <li v-if="!files.length" class="type-group__empty">该类型还没有文件</li>
+      <li v-for="file in files" :key="file.id || file.fileName" class="type-group__file">
         <screen-icon name="file-text" :size="13" class="type-group__icon" />
         <span class="type-group__file-name" :title="file.fileName">{{ file.fileName }}</span>
         <span class="type-group__size">
@@ -106,6 +111,18 @@ export default {
   },
   methods: {
     formatSize
+  },
+  computed: {
+    /** 该类型下的文件（后端可能不给 files 字段；空类型由调用方造空分组） */
+    files () {
+      return (this.group && this.group.files) || []
+    },
+    /** 文件数：以后端小计为准，缺省时按本地文件数（两者本该相等） */
+    fileCount () {
+      const group = this.group || {}
+      const declared = group.fileCount
+      return typeof declared === 'number' ? declared : this.files.length
+    }
   }
 }
 </script>
@@ -177,6 +194,21 @@ export default {
     margin-left: auto;
     opacity: 0;
     transition: opacity var(--screen-duration) var(--screen-ease);
+  }
+
+  /*
+   * 空类型：上传入口常驻（不等 hover）。
+   * 一个 0 文件的分组只悬停才露出「上传到该类型」，用户看到的就是「这里什么都没有」；
+   * 而恰恰是这几类空目录最需要上手传第一份文件。
+   */
+  &__head.is-empty &__ops {
+    opacity: 1;
+  }
+
+  &__empty {
+    padding: 4px var(--screen-space-2) 6px 30px;
+    font-size: var(--screen-font-xs);
+    color: var(--screen-text-mute);
   }
 
   &__files {

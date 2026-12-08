@@ -15,8 +15,14 @@ import java.util.Date;
  *
  * <p><b>★ 扫描件口径（清单 §6.3.8 + 需求方确认）</b>：历史工程资料的扫描件
  * <b>不另建附件表</b>，统一挂在档案管理模块的 {@code t_archive / t_archive_file} 下；
- * 本模块只持有 {@code archive_id} 指针，页面上的「关联扫描件」页签按
- * <b>配套项目ID 优先、出让宗地编号兜底</b>反查全部档案。
+ * 本模块用关联表 {@code t_completion_archive_link} 记 <b>1:N</b> 关联
+ * （一条历史档案可挂多份扫描件档案），{@code t_completion_archive.archive_id}
+ * 保留为「主扫描件」指针。页面上：
+ * <ul>
+ *   <li>「已关联扫描件」= 关联表 JOIN {@code t_archive}（本 VO 带 {@code linkId} / {@code isPrimary}）；</li>
+ *   <li>「本项目相关归档」/「挑档案」= 按配套项目ID 优先、出让宗地编号兜底反查的候选，
+ *       不读关联表，因此 {@code linkId} / {@code isPrimary} 为 null。</li>
+ * </ul>
  *
  * <p>这样做的好处：档案模块已经实现了上传、预览、下载、类别树、ZIP 导出、操作日志，
  * 本模块再建一套附件表就意味着两套权限、两套存储路径、两套清理逻辑。
@@ -94,4 +100,18 @@ public class RelatedArchiveVO implements Serializable {
     @JsonFormat(timezone = "GMT+8", pattern = "yyyy-MM-dd HH:mm:ss")
     @DateTimeFormat(pattern = "yyyy-MM-dd HH:mm:ss")
     private Date createTime;
+
+    // ------------------------------------------------------------------
+    // 关联关系字段（只有「已关联扫描件」列表才有值，候选列表为 null）
+    // ------------------------------------------------------------------
+
+    /**
+     * 关联记录ID（{@code t_completion_archive_link.id}）。
+     *
+     * <p>取消关联 / 设为主扫描件都按它定位；候选列表（挑档案）里为 null。
+     */
+    private String linkId;
+
+    /** 是否主扫描件（1 是 / 0 否）。主扫描件同时写进 {@code t_completion_archive.archive_id} */
+    private Integer isPrimary;
 }

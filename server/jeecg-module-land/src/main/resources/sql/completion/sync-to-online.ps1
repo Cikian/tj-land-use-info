@@ -22,6 +22,7 @@
         02_completion_dict.sql                   2 个字典 + 9 个字典项（先删自己再插）
         03_completion_menu.sql                   「档案管理」下新增 1 个菜单 + 授权 admin
         04_completion_permission_buttons.sql     5 个按钮权限 + 授权 admin
+        06_completion_archive_link.sql           ★扫描件关联表（1:N）+ 存量回填 + 纠正 archive_count
 
       后置校验
         表与索引是否就位、数字化状态列定义、字典/菜单/按钮/授权数量、守卫查询
@@ -153,7 +154,7 @@ if ([int]$completionTable -gt 0) {
 # ---------------------------------------------------------------------------
 # 2) 将要执行的脚本
 # ---------------------------------------------------------------------------
-$files = @('01_t_completion_archive.sql','02_completion_dict.sql','03_completion_menu.sql','04_completion_permission_buttons.sql')
+$files = @('01_t_completion_archive.sql','02_completion_dict.sql','03_completion_menu.sql','04_completion_permission_buttons.sql','06_completion_archive_link.sql')
 
 Write-Host "`n[2/4] 待执行脚本" -ForegroundColor Yellow
 $files | ForEach-Object { Write-Host ("  · {0}" -f $_) }

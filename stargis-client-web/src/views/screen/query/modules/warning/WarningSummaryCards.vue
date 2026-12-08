@@ -14,7 +14,32 @@
     ★ 无障碍：卡片本身是「标签 + 数值」两个真实文本节点，颜色不是唯一线索；
       数值异步变化时用一个视觉隐藏的 role="status" 播报完整语义（不是只报一个裸数字）。
   -->
-  <div class="warning-cards">
+  <!--
+    ★ strip 模式（2026-12-01）：只画一条紧凑指标条，给下方「结果抽屉」的标题行用。
+      右抽屉要装 7 个筛选条件，指标再占一块面板就会把条件区压扁
+      （用户反馈「筛选条件只剩地块名称」）。两行一格、色值照旧。
+  -->
+  <div v-if="strip" class="warning-strip" :class="{ 'is-loading': loading }" role="group" aria-label="预警等级统计">
+    <span
+      v-for="card in cards"
+      :key="card.key"
+      class="warning-strip__item"
+      :class="card.toneClass"
+      :title="`${card.label}：${card.count} 条`"
+    >
+      <em class="warning-strip__label">{{ card.label }}</em>
+      <b class="warning-strip__value">{{ card.count }}<i>条</i></b>
+    </span>
+    <span class="warning-strip__foot">
+      <template v-if="loading">统计中…</template>
+      <template v-else-if="calcTime">统计时间 {{ calcTime }}</template>
+    </span>
+    <span class="warning-cards__sr-only" role="status" aria-live="polite" aria-atomic="true">
+      {{ announceText }}
+    </span>
+  </div>
+
+  <div v-else class="warning-cards">
     <div class="warning-cards__row" role="group" aria-label="预警等级统计">
       <div
         v-for="card in cards"
@@ -47,6 +72,8 @@ import { WARNING_LEVEL_SLOTS, levelToneClass } from './constants'
 export default {
   name: 'WarningSummaryCards',
   props: {
+    /** 紧凑指标条模式：给下方结果抽屉的标题行用（不占版面高度） */
+    strip: { type: Boolean, default: false },
     /** `/summary` 的 byLevel：[{ levelId, levelCode, levelName, count }] */
     byLevel: { type: Array, default: () => [] },
     /** `/summary` 的 total（允许字符串：后端若把总数序列化成字符串也不该报警告） */
@@ -86,19 +113,92 @@ export default {
 @import '~@/components/screen/styles/screen-mixins.less';
 @import './level-tones.less';
 
+/*
+ * 紧凑指标条（strip 模式）：挂在下方面板/抽屉的标题行里，高度约 30px。
+ * 两行一格（等级名上、条数下），色值仍走 --screen-level-*（.warning-level-tones()）。
+ */
+.warning-strip {
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+
+  &.is-loading {
+    opacity: 0.55;
+  }
+
+  &__item {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 1px;
+    padding: 0 12px;
+    border-left: 1px solid var(--screen-border-soft);
+    .warning-level-tones();
+
+    &:first-child {
+      padding-left: 0;
+      border-left: 0;
+    }
+  }
+
+  &__label {
+    font-size: 10px;
+    font-style: normal;
+    line-height: 12px;
+    color: var(--screen-text-mute);
+    white-space: nowrap;
+  }
+
+  &__value {
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 16px;
+    color: inherit;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+
+    i {
+      margin-left: 2px;
+      font-size: 10px;
+      font-style: normal;
+      font-weight: 400;
+      color: var(--screen-text-mute);
+    }
+  }
+
+  /* 合计不着等级色：与四档区分开（同卡片模式的处理） */
+  &__item.is-total {
+    color: var(--screen-text);
+  }
+
+  &__foot {
+    flex: 0 0 auto;
+    align-self: center;
+    margin-left: auto;
+    padding-left: 12px;
+    font-size: 10px;
+    color: var(--screen-text-mute);
+    white-space: nowrap;
+  }
+}
+
 .warning-cards {
   display: flex;
   flex-direction: column;
   gap: 6px;
 
+  /*
+   * 五格（蓝/黄/橙/红 + 合计）跟随面板实际宽度换行：本组件现在放在右抽屉里
+   * （宽 320~620 可拖），写死 5 列在 320px 下会把每格压到 60px，「统计时间」
+   * 那行也会被卡片挤掉。auto-fill 让它自己排成 2~5 列。
+   */
   &__row {
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
     gap: var(--screen-space-2);
-
-    @media (max-width: 1500px) {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
   }
 
   &__card {

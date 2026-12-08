@@ -52,8 +52,10 @@ export const completionUrl = {
   relatedArchives: '/land/archive/completion/relatedArchives',
   archivePick: '/land/archive/completion/archive/pick',
   linkArchive: '/land/archive/completion/linkArchive',
+  linkArchives: '/land/archive/completion/linkArchives',
   linkArchiveBatch: '/land/archive/completion/linkArchiveBatch',
   unlinkArchive: '/land/archive/completion/unlinkArchive',
+  primaryArchive: '/land/archive/completion/primaryArchive',
   exportXls: '/land/archive/completion/exportXls'
 }
 
@@ -126,9 +128,15 @@ export function pickArchives (params) {
   return getAction(completionUrl.archivePick, params || {})
 }
 
-/** 关联扫描件 */
+/** 关联扫描件（追加一份，1:N；已挂过幂等跳过；首次关联自动成为主扫描件） */
 export function linkCompletionArchive (id, archiveId) {
   return postAction(`${completionUrl.linkArchive}?id=${encodeURIComponent(id)}&archiveId=${encodeURIComponent(archiveId)}`)
+}
+
+/** 一条历史档案一次追加多份扫描件（1:N 主入口）；返回实际新增份数 */
+export function linkCompletionArchives (id, archiveIds) {
+  const ids = Array.isArray(archiveIds) ? archiveIds.join(',') : archiveIds
+  return postAction(`${completionUrl.linkArchives}?id=${encodeURIComponent(id)}&archiveIds=${encodeURIComponent(ids)}`)
 }
 
 /** 多条历史档案批量关联到同一扫描件；后端整批成功或整批回滚 */
@@ -136,9 +144,18 @@ export function linkCompletionArchivesBatch (ids, archiveId) {
   return postAction(completionUrl.linkArchiveBatch, { ids, archiveId })
 }
 
-/** 取消关联扫描件 */
-export function unlinkCompletionArchive (id) {
-  return postAction(`${completionUrl.unlinkArchive}?id=${encodeURIComponent(id)}`)
+/**
+ * 取消关联。
+ * 传 archiveId = 只取消这一份；不传 = 取消全部（兼容改造前语义）。
+ */
+export function unlinkCompletionArchive (id, archiveId) {
+  const suffix = archiveId ? `&archiveId=${encodeURIComponent(archiveId)}` : ''
+  return postAction(`${completionUrl.unlinkArchive}?id=${encodeURIComponent(id)}${suffix}`)
+}
+
+/** 设为主扫描件（同一时刻只有一份） */
+export function setPrimaryCompletionArchive (id, archiveId) {
+  return postAction(`${completionUrl.primaryArchive}?id=${encodeURIComponent(id)}&archiveId=${encodeURIComponent(archiveId)}`)
 }
 
 /** 按当前查询条件导出档案信息 Excel（需求原文「可快速导出档案信息」） */
@@ -314,8 +331,10 @@ export default {
   queryRelatedArchives,
   pickArchives,
   linkCompletionArchive,
+  linkCompletionArchives,
   linkCompletionArchivesBatch,
   unlinkCompletionArchive,
+  setPrimaryCompletionArchive,
   exportCompletionXls,
   loadDictItems,
   dictText,

@@ -1,6 +1,7 @@
 package org.jeecg.modules.land.data.entity;
 
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableLogic;
 import com.baomidou.mybatisplus.annotation.TableName;
@@ -200,4 +201,34 @@ public class Land implements Serializable {
     @JsonFormat(timezone = "GMT+8", pattern = "yyyy-MM-dd HH:mm:ss")
     @DateTimeFormat(pattern = "yyyy-MM-dd HH:mm:ss")
     private Date updateTime;
+
+    // ==================================================================
+    // 以下三个是**列表展示用的聚合值**，不是 t_land 的列（exist = false）
+    // ==================================================================
+    //
+    // ★ 为什么挂在这里而不是另建 LandListVO：
+    //   列表接口 /land/data/landAdmin/list 原本直接返回 Land 实体，前端
+    //   （大屏 data 页、详情弹窗、下钻）也全按 Land 的字段名取数；
+    //   为一个只多三个数字的列表再造一个 VO，要连带改前端的字段口径与
+    //   一批调用点，收益不抵风险。exist = false 让 MyBatis-Plus 建/查表时
+    //   完全忽略它们（queryPage 的列裁剪也照旧只排表列），只在响应体里多三项。
+    //
+    // ★ 为什么由后端算而不是前端逐条查：
+    //   一页 10 条 = 30 次请求，且前端无法批量拿「按 crzdbh 分组的配套数」。
+    //   后端按当前页做三次分组查询即可（见 LandAdminServiceImpl#fillListCounts）。
+
+    /**
+     * 配套数：该宗地下的配套项目条数（按 crzdbh 关联，口径与「有无配套」筛选一致：
+     * {@code COALESCE(delFlag,'0') = '0'}）。
+     */
+    @TableField(exist = false)
+    private Integer facilityCount;
+
+    /** 附件数：该宗地的附件条数（t_land_attachment，biz_type = land） */
+    @TableField(exist = false)
+    private Integer attachmentCount;
+
+    /** 变更次数：该宗地的字段级操作记录条数（t_data_change_log） */
+    @TableField(exist = false)
+    private Integer changeCount;
 }

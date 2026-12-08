@@ -26,13 +26,13 @@
       只有原因能回答。所以移除弹窗里原因虽然可选，但按钮上写明了「原因会写入操作记录」，
       默认聚焦在原因输入框上，引导用户填一句。
 
-    ★ 为什么列表里的「配套数 / 附件数 / 变更次数」默认是「—」：
-      后端的宗地分页接口返回的就是 `t_land` 实体，没有这三个聚合值。
-      「配套数」一次调用 `/land/data/land/options` 就能拿到（它带 facilityCount），
-      但那个接口只返回前 N 条且按编号排序，与本页的筛选/分页对不上；
-      所以本页只在「按宗地编号精确筛出一条」时把配套数补上，
-      其余情况老实显示「—」——宁可显示「未统计」，也不要假装统计过了。
-      真正需要看配套数时，点表格里的配套列会直接跳到配套录入面板（那是权威口径）。
+    ★ 「配套齐全 / 配套数 / 附件数 / 变更次数」四列的数据来源：
+      「配套数 / 附件数 / 变更次数」由后端列表接口一并算好挂在每行上
+      （LandAdminServiceImpl#fillListCounts：当前页三次分组查询，一页恒定 3 次往返），
+      本页不做任何额外请求 —— 以前只在「按宗地编号精确筛出一条」时才补配套数的
+      那段凑合逻辑已经删掉，列表态显示的现在就是真实数字（0 就是真的没有）。
+      「配套齐全」是 t_land 自己的「是/否」字段，空值显示「未填」（不是「—」）：
+      那是这条数据还没填报，属于要向区里催办的信息，不该和「没统计到」混为一谈。
 
     事件：
       drill (payload)  跳到别的面板（如 { tab: 'facility', crzdbh }）
@@ -177,7 +177,6 @@ import LandFormModal from './LandFormModal.vue'
 import LandDetailModal from './LandDetailModal.vue'
 import LandGeoImportModal from './LandGeoImportModal.vue'
 import { queryLandAdminPage, deleteLandAdmin, deleteLandAdminBatch } from '@/api/land/landAdmin'
-import { queryLandOptions } from '@/api/land/landData'
 import { defaultPagination, compactQuery } from '../constants'
 // 移除记录后联动清切片库图形（fire-and-forget，失败只提示不阻断）
 import { purgeFeatureGroups } from '../sliceInfo'
@@ -314,7 +313,6 @@ export default {
           this.pagination = Object.assign({}, this.pagination, {
             total: Number(page.total || 0)
           })
-          this.fillCounts()
 
           // 当前页被删空时自动回退一页，避免用户停在空白页以为数据没了
           if (!this.dataSource.length && this.pagination.total > 0 && this.pagination.current > 1) {
@@ -324,29 +322,6 @@ export default {
         })
         .finally(() => {
           this.loading = false
-        })
-    },
-
-    /**
-     * 补「配套数」。
-     * ★ 只在**按宗地编号精确筛出一条**时才查：这种查询的响应必然是单条，
-     *   与 `/land/data/land/options` 返回的那一条能对上号，不存在错配风险；
-     *   列表态下那个接口按编号排序、只返回前 N 条，与本页的筛选对不上，
-     *   硬套会显示成「另一条宗地的配套数」—— 那比不显示更糟。
-     */
-    fillCounts () {
-      const code = String(this.query.crzdbh || '').trim()
-      if (!code || this.dataSource.length !== 1) return
-      const row = this.dataSource[0]
-      queryLandOptions({ keyword: code, limit: 5 })
-        .then((res) => {
-          if (!res || !res.success) return
-          const hit = (res.result || []).find((item) => item && item.crzdbh === row.crzdbh)
-          if (!hit) return
-          this.$set(row, 'facilityCount', hit.facilityCount === undefined ? null : hit.facilityCount)
-        })
-        .catch(() => {
-          // 只是给一个数字，失败就不显示（表格里仍是「—」）
         })
     },
 

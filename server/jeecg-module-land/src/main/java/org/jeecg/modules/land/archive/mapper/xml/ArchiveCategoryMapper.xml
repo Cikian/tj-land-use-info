@@ -70,4 +70,43 @@
                OR f.`category_path` LIKE CONCAT(#{categoryPath}, '/%'))
     </select>
 
+    <!--
+      按案卷统计「某类别子树」下的卷内文件数（迁移影响面 + 每个案卷一条操作记录）。
+      口径与 countArchiveByCategoryPath 完全一致：path 前缀 = 整棵子树。
+    -->
+    <select id="countFilesGroupByArchive" resultType="java.util.Map">
+        SELECT f.`archive_id` AS archiveId, COUNT(1) AS cnt
+        FROM `t_archive_file` f
+        WHERE f.`del_flag` = 0
+          AND (f.`category_path` = #{categoryPath}
+               OR f.`category_path` LIKE CONCAT(#{categoryPath}, '/%'))
+        GROUP BY f.`archive_id`
+    </select>
+
+    <!--
+      迁移类别：一条 UPDATE 改整棵子树下的全部卷内文件。
+      ★ 三个冗余列（category_id / category_path / category_name）必须同时改，
+        否则「按类别检索 / 统计」（都按 category_path 前缀）会算在旧类别上。
+    -->
+    <update id="migrateFilesCategory">
+        UPDATE `t_archive_file`
+        SET `category_id` = #{targetId},
+            `category_path` = #{targetPath},
+            `category_name` = #{targetName},
+            `update_time` = NOW()
+        WHERE `del_flag` = 0
+          AND (`category_path` = #{categoryPath}
+               OR `category_path` LIKE CONCAT(#{categoryPath}, '/%'))
+    </update>
+
+    <!-- 按 path 前缀逻辑删除整棵子树（含自身）；用于「迁移并移除 / 合并」的最后一步 -->
+    <update id="softDeleteByPathPrefix">
+        UPDATE t_archive_category
+        SET del_flag = 1,
+            update_by = #{updateBy},
+            update_time = NOW()
+        WHERE del_flag = 0
+          AND (path = #{pathPrefix} OR path LIKE CONCAT(#{pathPrefix}, '/%'))
+    </update>
+
 </mapper>

@@ -20,6 +20,10 @@ const files = [
   // 数据管理 · 宗地 / 配套地块图形（GeoJSON）导入弹窗（2026-11 新增）
   'src/views/land/data/modules/LandGeoImportModal.vue',
   'src/views/land/data/modules/FacilityGeoImportModal.vue',
+  // 数据管理 · 附件上传弹窗（2026-12-03 登记：加了「解压压缩包」开关，
+  // 之前不在清单里，等于改完自检绿灯但其实没检查过它的模板 / less）
+  'src/views/land/data/modules/AttachmentUploadModal.vue',
+  'src/views/land/data/modules/AttachmentPreviewModal.vue',
   // 数据管理 · 总览三页（2026-11-16 登记：P2-01「重新进入复位」动了这三页，
   // 之前不在清单里，等于自检绿灯但其实没检查过它们的模板 / less）
   'src/views/land/data/LandEntry.vue',
@@ -62,6 +66,8 @@ const files = [
   'src/views/land/archive/modules/ArchiveProjectTree.vue',
   'src/views/land/archive/modules/CategoryPicker.vue',
   'src/views/land/archive/modules/ProjectPicker.vue',
+  // 2026-12-01 新增：类别「迁移并移除 / 合并」弹窗（有文件的类别不再只能逐个改文件）
+  'src/views/land/archive/modules/CategoryMigrateModal.vue',
   'src/views/land/document/DocReceiveList.vue',
   'src/views/land/document/DocSendList.vue',
   'src/views/land/document/modules/DocArchiveModal.vue',

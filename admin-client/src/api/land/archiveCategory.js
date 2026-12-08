@@ -14,6 +14,8 @@ export const archiveCategoryUrl = {
   add: '/land/archive/category/add',
   edit: '/land/archive/category/edit',
   delete: '/land/archive/category/delete',
+  impact: '/land/archive/category/impact',
+  deleteWithMigrate: '/land/archive/category/deleteWithMigrate',
   sort: '/land/archive/category/sort',
   status: '/land/archive/category/status'
 }
@@ -52,9 +54,30 @@ export function editArchiveCategory (data) {
   return httpAction(archiveCategoryUrl.edit, data, 'put')
 }
 
-/** 移除类别（后端含「有子类别 / 有档案」前置校验） */
+/** 移除类别（后端含「有子类别 / 有档案」前置校验；页面改用 deleteArchiveCategoryWithMigrate） */
 export function deleteArchiveCategory (id) {
   return deleteAction(archiveCategoryUrl.delete, { id })
+}
+
+/**
+ * 类别影响范围：整棵子树下的子类别数 / 卷内文件数 / 涉及案卷数。
+ * 用于「移除 / 合并」弹窗在动手之前把数字说清楚。
+ * @param {string} id
+ */
+export function queryArchiveCategoryImpact (id) {
+  return getAction(archiveCategoryUrl.impact, { id })
+}
+
+/**
+ * 迁移并移除（页面「移除」「合并到…」的统一入口）。
+ *
+ * 后端把该类别整棵子树下的卷内文件改挂到 targetCategoryId，再逻辑删除整棵子树；
+ * 子树下没有文件时 targetCategoryId 可以不传。
+ *
+ * @param {{id: string, targetCategoryId?: string}} data
+ */
+export function deleteArchiveCategoryWithMigrate (data) {
+  return postAction(archiveCategoryUrl.deleteWithMigrate, data)
 }
 
 /**

@@ -323,6 +323,10 @@ node perf/verify-modal.js http://localhost:3001
 # 三块面板：左右拖宽 / 下方拖高 / 折叠 / 蒙版跟随 / 刷新后仍在 → 65 条断言（2026-11 新增）
 node perf/verify-panel-layout.js http://localhost:3001
 
+# 查询统计底抽屉（结果表）能滚、能翻页：四个页签各量一遍 → 28 条断言（2026-12-02 新增）
+# 判据：面板 rect == 槽位 rect、表格滚动区可滚、分页条在抽屉框内且第 2 页点得动、收起→展开自愈
+node perf/verify-query-dock.js http://localhost:3001
+
 # 出效果图（写到 perf/shots/，该目录已 gitignore）
 node perf/shot-data-layout.js http://localhost:3001
 node perf/shot-modal.js http://localhost:3001
@@ -333,6 +337,7 @@ node perf/shot-modal.js http://localhost:3001
 | `verify-data-layout.js` | 逐页签量几何：列表贴底只露 3~4 行、检索列与左导航**逐项对称**、条件单列竖排、拖动 100px 后高度 = 100/k、上下限夹紧、键盘可调；另外 4 个页签回归旧版式 |
 | `verify-modal.js` | 两个表单各跑一遍：列数/高度/宽度、遮罩透明**且 `pointer-events: none`**、**开弹窗前后背景像素逐字节相同**、弹窗外的点命中 `canvas`、拖动位移与鼠标一致、方向键、越界夹紧、选取模式不隐藏页面且弹窗仍可见；末尾回归「其它弹窗仍是模态」 |
 | `verify-panel-layout.js` | 首页 / 地图管理 / 配套分析管理 / 数据管理：左右面板内侧拖动条拖宽（宽度 = 起点 + 位移/k）、屏边把手折叠整块滑出、下方面板拖高与收起、**左右/下方氛围蒙版随面板伸缩与折叠（偏移量逐像素核对）**、数据管理左导航 / 右检索列拖宽折叠（含非分栏页签内容区左偏移）、`localStorage` 刷新后仍在、页面 0 条未捕获异常；并留 4 张版式截图 |
+| `verify-query-dock.js` | 查询统计四个页签各量一遍底抽屉：面板 rect 必须等于槽位 rect、表格滚动区 `scrollHeight > clientHeight` 且 `scrollTop` 能改、分页条在抽屉框内、点第 2 页真的翻过去、收起→展开后高度自愈。守的是「布局组件选不中插槽内容 → 面板退回内容高度 → 表格滚不动、分页条被裁」这条坑（AGENTS §3.18 末尾）。⚠ 路由是 `/screen?menu=query&tab=land`，写成 `/screen/query` 会被通配符重定向回首页 |
 | `shot-data-layout.js` / `shot-modal.js` | 出效果图。`shot-modal.js` 会打印每次截图时的视口尺寸 —— headless Edge 偶发少一条 34px 窗口装饰，尺寸不一致的图放一起对比会误导人 |
 | `debug-layout.js` | 版式探针：逐页签 dump「内容区 + 第一个子元素」的真实几何与计算样式，用来判断是**脚本换算错了**还是**版式真坏了**（先看 `--stage-w` / `--stage-h` / 缩放 k） |
 | `debug-probe.js` | 登录后 dump 页面状态，用来区分「应用编译/运行出错」与「脚本自身问题」 |

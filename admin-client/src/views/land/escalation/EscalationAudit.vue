@@ -4,11 +4,7 @@
     <div class="page-head">
       <div class="page-head__text">
         <h2 class="page-head__title">审核意见登记</h2>
-        <p class="page-head__desc">
-          <a-icon type="info-circle" class="page-head__icon" />
-          流程在线下办理，此处仅登记论证结论与审核意见。意见记录只增不改不删（可追溯），
-          登记意见<b>不会</b>自动推进办理状态；如需同步状态，请在右侧面板勾选「同时更新办理状态」。
-        </p>
+        <p class="page-head__desc">流程线下办理，此处仅登记意见与结论</p>
       </div>
       <div class="page-head__actions">
         <span class="page-head__filter-label">办理状态</span>
@@ -99,7 +95,7 @@
           <div class="audit-block">
             <div class="audit-block__title">
               <span>提级论证材料</span>
-              <span class="audit-block__hint">共 {{ current.materialCount || 0 }} 个，可下载</span>
+              <span class="audit-block__hint">共 {{ current.materialCount || 0 }} 个</span>
             </div>
             <escalation-material-table
               ref="materialTable"
@@ -110,9 +106,9 @@
           <div class="audit-block">
             <div class="audit-block__title">
               <span>审核意见记录</span>
-              <span class="audit-block__hint">时间倒序 · append-only，共 {{ records.length }} 条</span>
+              <span class="audit-block__hint">共 {{ records.length }} 条</span>
             </div>
-            <a-empty v-if="!records.length" description="该项目还没有登记过审核意见" />
+            <a-empty v-if="!records.length" description="还没有登记过审核意见" />
             <ul v-else class="record-list">
               <li v-for="item in records" :key="item.id" class="record-list__item">
                 <div class="record-list__head">
@@ -143,7 +139,7 @@
           <span class="audit-col__title">登记审核意见</span>
           <span v-if="current" class="audit-col__count">{{ current.projectNo }}</span>
         </div>
-        <a-empty v-if="!current" description="请先从左侧选择项目" class="audit-col__empty" />
+        <a-empty v-if="!current" description="请选择左侧项目" class="audit-col__empty" />
         <escalation-record-panel
           v-else
           ref="recordPanel"
@@ -401,15 +397,6 @@
       font-size: 13px;
       line-height: 20px;
       color: @text-muted;
-
-      b {
-        color: #b45309;
-      }
-    }
-
-    &__icon {
-      margin-right: 4px;
-      color: #d48806;
     }
 
     &__actions {

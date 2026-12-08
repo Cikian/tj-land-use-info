@@ -17,8 +17,8 @@
           </div>
           <div class="flow-head__tags">
             <a-tag :color="statusColor(doc.status)">{{ doc.status }}</a-tag>
-            <a-tag v-if="doc.archiveId" color="green">已归档</a-tag>
-            <a-tag v-else>未归档</a-tag>
+            <!-- 归档标签与列表同一口径（document/constants.js）：公文是否已归入案卷 -->
+            <a-tag :color="docArchiveColor(doc)">{{ docArchiveText(doc) }}</a-tag>
           </div>
         </div>
 
@@ -119,6 +119,7 @@
 <script>
   import UserSelect from './UserSelect'
   import { queryDocReceiveById, transferDocReceive, rejectDocReceive, finishDocReceive } from '@/api/land/document'
+  import { docArchiveText, docArchiveColor } from '../constants'
   import { USER_AUTH } from '@/store/mutation-types'
 
   /**
@@ -217,6 +218,9 @@
       }
     },
     methods: {
+      /** 归档标签文案 / 颜色：口径在 document/constants.js（与列表、详情共用） */
+      docArchiveText,
+      docArchiveColor,
       /**
        * JS 层权限判断（v-has 指令只在 DOM 插入时生效，选默认动作需要代码里判断）。
        * 权限清单来自登录接口返回的 auth 数组，存在 sessionStorage 里。

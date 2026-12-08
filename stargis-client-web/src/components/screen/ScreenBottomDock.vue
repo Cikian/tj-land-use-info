@@ -31,6 +31,15 @@
 
     <h3 class="screen-bottom-dock__title" :class="{ 'is-collapsed': collapsed }">{{ title }}</h3>
 
+    <!--
+      标题行右侧的补充信息（可选）：查询统计用它挂「分析结果」的指标条。
+      ★ 折叠态不渲染：收起成 47px 底条时那一行只放标题与展开钮，
+        塞进指标会被切掉半个数字（比没有更糟）。
+    -->
+    <div v-if="$slots['title-extra'] && !collapsed" class="screen-bottom-dock__extra">
+      <slot name="title-extra" />
+    </div>
+
     <!-- 收起 / 展开（与首页属性表同一组图标） -->
     <button
       type="button"
@@ -185,6 +194,23 @@ export default {
     &.is-collapsed {
       top: 17px;
     }
+  }
+
+  /*
+   * 标题行右侧的补充信息条（查询统计的指标条挂这里）。
+   * ★ 左起 130px 让开标题（设计稿标题在 left:48、四个字约 80 宽），
+   *   右到 56px 让开收起钮；高度与标题行一致，内容自己横向排。
+   */
+  &__extra {
+    position: absolute;
+    left: 170px;
+    right: 56px;
+    top: 9px;
+    height: 30px;
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    overflow: hidden;
   }
 
   /* 展开态内容区：后续接入属性数据时由 slot 填充，现在是空态占位 */

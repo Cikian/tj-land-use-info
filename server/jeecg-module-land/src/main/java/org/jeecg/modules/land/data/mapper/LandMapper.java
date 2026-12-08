@@ -31,6 +31,22 @@ public interface LandMapper extends BaseMapper<Land> {
     long countAll();
 
     /**
+     * 按出让宗地编号**批量**统计配套项目数（列表页「配套数」列用）。
+     *
+     * <p>★ 为什么不在主查询里写相关子查询：MySQL 会对每一行各算一次子查询，
+     * 一页 10 条就是 10 次 {@code t_supporting_facilities} 扫描；分组统计一次拿全，
+     * 与「按编号取配套」是同一份数据、少 9 次扫描。
+     *
+     * <p>★ 软删口径：{@code COALESCE(delFlag,'0') = '0'} ——
+     * 与「有无配套」筛选、首页统计一致（配套表的软删列是驼峰 {@code delFlag}，
+     * 且**没有** {@code @TableLogic}，手写 SQL 必须自己带条件）。
+     *
+     * @param codes 出让宗地编号（当前页，非空）
+     * @return 每项含 {@code crzdbh / num}（没有配套的编号不会出现，调用方按 0 兜底）
+     */
+    List<java.util.Map<String, Object>> selectFacilityCountByCodes(@Param("codes") List<String> codes);
+
+    /**
      * 数据版本：全表 MAX(update_time)。
      *
      * <p>任何写路径（导入 / 编辑 / 移除 / 恢复）都会刷新该行的 update_time，

@@ -30,9 +30,6 @@
       <screen-button size="sm" icon="close" :disabled="!rows.length" @click="clearRows">
         清空条件
       </screen-button>
-      <span class="condition-builder__hint">
-        只有「字段 + 值」都填了的条件才参与查询
-      </span>
     </div>
 
     <p v-if="!rows.length" class="condition-builder__empty">
@@ -41,7 +38,16 @@
 
     <div v-else class="condition-builder__list">
       <div v-for="(row, index) in rows" :key="index" class="condition-builder__item">
-        <div class="condition-builder__row">
+        <!--
+          一条条件两行：
+            ① 序号 + [并且/或者] + 字段 + 删除
+            ② 运算符 + 值（让开序号列，与上一行的字段左缘对齐感一致）
+          ★ 2026-12-02 用户反馈「排版很奇怪、类似显示成 类...」：改成两行之后，
+            运算符单独拿一行、不再和「值」抢宽度；关系符/运算符也不给清除钮
+            （ScreenSelect 有值时要让出 44px 给 ✕，98px 宽的运算符只剩 25px 文字区，
+             「类似」「大于等于」必然被截成「类...」；而运算符本来就没有「清空」这个语义）。
+        -->
+        <div class="condition-builder__line">
           <span class="condition-builder__index">{{ index + 1 }}</span>
 
           <!-- 关系符：第一条不需要（旧系统的「与或」也是从第二条起生效） -->
@@ -50,11 +56,11 @@
             :value="row.relation"
             :options="relationOptions"
             :searchable="false"
+            :clearable="false"
             class="condition-builder__relation"
             :aria-label="`第 ${index + 1} 条与上一条的关系`"
             @input="updateRow(index, 'relation', $event)"
           />
-          <span v-else class="condition-builder__relation is-placeholder">—</span>
 
           <screen-select
             :value="row.field"
@@ -66,10 +72,22 @@
             @input="handleFieldChange(index, $event)"
           />
 
+          <screen-button
+            class="condition-builder__remove"
+            size="sm"
+            square
+            icon="trash"
+            :aria-label="`删除第 ${index + 1} 条条件`"
+            @click="removeRow(index)"
+          />
+        </div>
+
+        <div class="condition-builder__line is-second">
           <screen-select
             :value="row.operator"
             :options="operatorOptions(row.field)"
             :searchable="false"
+            :clearable="false"
             class="condition-builder__operator"
             :aria-label="`第 ${index + 1} 条运算符`"
             @input="updateRow(index, 'operator', $event)"
@@ -107,13 +125,6 @@
               @enter="$emit('search')"
             />
           </div>
-
-          <screen-button
-            size="sm"
-            icon="trash"
-            :aria-label="`删除第 ${index + 1} 条条件`"
-            @click="removeRow(index)"
-          />
         </div>
 
         <!-- 颜色不能是唯一提示：非法值必须有一行文字说明（清单 P2-11 第 4 条） -->
@@ -121,8 +132,8 @@
       </div>
     </div>
 
-    <div v-if="rows.length" class="condition-builder__preview">
-      <span class="condition-builder__preview-label">条件串（仅供核对，不发给后端）</span>
+    <div v-if="rows.length" class="condition-builder__preview" title="供核对用，不发给后端">
+      <span class="condition-builder__preview-label">条件串</span>
       <code class="condition-builder__preview-text">{{ preview }}</code>
     </div>
   </div>
@@ -374,13 +385,8 @@ export default {
   &__toolbar {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 10px;
-  }
-
-  &__hint {
-    margin-left: auto;
-    font-size: var(--screen-font-xs);
-    color: var(--screen-text-mute);
   }
 
   &__empty {
@@ -393,44 +399,70 @@ export default {
     border-radius: var(--screen-radius-sm);
   }
 
-  // 条件多时只在内部滚动，不把整块面板撑高（面板高度决定下面结果表能看几行）
+  /*
+   * 条件多时不再在本组件里套一层滚动条：构造器现在整个装在右侧抽屉的面板里
+   * （面板自己 scrollable），两层滚动条会出现「滚到底还有一截」的错觉。
+   * 行高在窄抽屉里会变（见下面的换行），固定 max-height 也必然有一边不够用。
+   */
   &__list {
     display: flex;
     flex-direction: column;
     gap: 8px;
-    max-height: 190px;
-    overflow-y: auto;
   }
 
   &__item {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 6px;
   }
 
-  &__row {
+  /*
+   * 一条条件两行（2026-12-02 改）：
+   *   第一行 序号 + [关系符] + 字段 + 删除
+   *   第二行 运算符 + 值（左缩 22 = 序号列 16 + 间距 6）
+   *
+   * ★ 为什么不再让六个控件在同一个 flex 里换行：
+   *   那样「字段」被 `flex: 1 1 100%` 顶到独占一行，第一行只剩「序号 + 一个 —」，
+   *   第三条行才轮到 运算符/值/删除 —— 用户看到的就是「排版很奇怪」。
+   *   显式两行之后，每条条件的结构固定，行数与内容无关。
+   * ★ 运算符 120px / 关系符 80px 是量出来的：ScreenSelect 触发器左右各 12px 内边距
+   *   + 8px 间距 + 14px 箭头，剩 74px / 32px 文字区，而最长的「大于等于」实测只要 40px、
+   *   「并且」20px —— 留了足够余量。
+   * ★ 这两个下拉**不能再带清除钮**：ScreenSelect 有值且 clearable 时，触发器右侧要让
+   *   出 44px 给 ✕，108px 宽的运算符只剩约 20px 文字区，「类似」会被截成「类...」
+   *   （2026-12-02 用户截图里的样子）；而「清除运算符」本来就没有语义。
+   */
+  &__line {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
+    min-width: 0;
+
+    &.is-second {
+      padding-left: 22px;
+    }
   }
 
   &__index {
-    flex: 0 0 20px;
+    flex: 0 0 16px;
     font-size: var(--screen-font-xs);
     color: var(--screen-text-mute);
     text-align: center;
   }
 
   &__relation {
-    flex: 0 0 92px;
+    flex: 0 0 80px;
+    min-width: 0;
   }
 
   &__field {
-    flex: 0 0 200px;
+    flex: 1 1 auto;
+    min-width: 0;
   }
 
   &__operator {
     flex: 0 0 120px;
+    min-width: 0;
   }
 
   &__value {
@@ -438,8 +470,12 @@ export default {
     min-width: 0;
   }
 
+  &__remove {
+    flex: 0 0 auto;
+  }
+
   &__error {
-    margin: 0 0 0 28px;
+    margin: 0 0 0 22px;
     font-size: var(--screen-font-xs);
     // 复用全局危险色：与控件描边的 invalid 态同一个来源，不另造一套红
     color: var(--screen-danger);
@@ -447,7 +483,7 @@ export default {
 
   &__preview {
     display: flex;
-    gap: 10px;
+    gap: 8px;
     align-items: baseline;
     padding: 8px 10px;
     background: var(--screen-elevate);
@@ -463,6 +499,7 @@ export default {
 
   &__preview-text {
     flex: 1 1 auto;
+    min-width: 0;
     font-family: var(--screen-font-mono, monospace);
     font-size: var(--screen-font-xs);
     color: var(--screen-text-sub);

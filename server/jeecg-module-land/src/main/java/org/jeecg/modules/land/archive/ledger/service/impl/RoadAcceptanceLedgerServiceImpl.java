@@ -71,6 +71,10 @@ public class RoadAcceptanceLedgerServiceImpl
     private static final int ARCHIVE_LIMIT_DEFAULT = 50;
     private static final int ARCHIVE_LIMIT_MAX = 200;
 
+    /** 「状态与资料矛盾」的合法取值（与 Mapper XML 的 choose 分支、前端下拉三处同源） */
+    private static final List<String> MATERIAL_CONFLICTS =
+            java.util.Arrays.asList("handover", "acceptance", "any");
+
     /** 挑档案时给「查全部」的通配上限（没有过滤条件时不允许无限拉） */
     private static final int ARCHIVE_PICK_DEFAULT = 30;
 
@@ -140,6 +144,8 @@ public class RoadAcceptanceLedgerServiceImpl
         stat.setOrphanCount(longOf(summary, "orphanCount"));
         stat.setFullMaterialCount(longOf(summary, "fullMaterialCount"));
         stat.setEmptyMaterialCount(longOf(summary, "emptyMaterialCount"));
+        stat.setHandoverMissingCount(longOf(summary, "handoverMissingCount"));
+        stat.setAcceptanceMissingCount(longOf(summary, "acceptanceMissingCount"));
 
         // 2) 按状态（★ 同样清空 status 条件：否则分布图里只剩一根柱子）
         LedgerQueryDTO byStatusCondition = normalize(query);
@@ -469,6 +475,19 @@ public class RoadAcceptanceLedgerServiceImpl
             // 回写规范化后的属性名，保证 XML 里的 choose 分支能精确命中
             condition.setMissingMaterial(material.getProperty());
         }
+
+        // ★「状态与资料矛盾」同样白名单化：值决定 SQL 里走哪个 choose 分支，
+        //   未知取值必须显式报错，而不是静默变成「查不到任何行」——
+        //   后者会让用户以为「这类矛盾一条都没有」，恰好是本次要修的「识别不全」。
+        String conflict = trimToNull(condition.getMaterialConflict());
+        if (conflict != null) {
+            conflict = conflict.toLowerCase();
+            if (!MATERIAL_CONFLICTS.contains(conflict)) {
+                throw new JeecgBootException("「状态资料矛盾」筛选值「" + condition.getMaterialConflict()
+                        + "」不合法，允许值：" + String.join("/", MATERIAL_CONFLICTS));
+            }
+            condition.setMaterialConflict(conflict);
+        }
         return condition;
     }
 
@@ -501,7 +520,11 @@ public class RoadAcceptanceLedgerServiceImpl
         if (facilityId == null && crzdbh == null) {
             return new ArrayList<>();
         }
-        List<RelatedArchiveVO> archives = baseMapper.selectRelatedArchives(facilityId, crzdbh, limit);
+        // ★ limit <= 0（详情接口传的 0 = 不限量）必须翻成 null：Mapper 里只有 null 才不拼 LIMIT。
+        //   直接把 0 传下去会拼出 `LIMIT 0` —— SQL 合法但一行都不返回，
+        //   于是台账详情的「关联档案」恒为空（用户反馈「识别到的档案不全」的根因之一）。
+        Integer size = limit != null && limit > 0 ? limit : null;
+        List<RelatedArchiveVO> archives = baseMapper.selectRelatedArchives(facilityId, crzdbh, size);
         return archives == null ? new ArrayList<>() : archives;
     }
 

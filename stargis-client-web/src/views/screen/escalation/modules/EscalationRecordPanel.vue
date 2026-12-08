@@ -22,107 +22,101 @@
       ok (payload)  登记成功后抛出，父组件据此刷新意见列表 / 材料数 / 项目状态
   -->
   <div class="record-panel">
-    <!-- 顶部说明：既满足验收措辞，又不会让用户误以为系统会推进流程 -->
-    <p class="record-panel__notice">
-      <screen-icon name="info" :size="13" />
-      <span>流程在线下办理，此处仅登记论证结论与审核意见（登记只追加、不修改历史记录）。</span>
-    </p>
-
-    <screen-field label="记录类型" label-width="72px">
-      <screen-select
-        v-model="form.recordType"
-        :options="recordTypeOptions"
-        placeholder="请选择记录类型"
-        aria-label="记录类型"
-      />
-    </screen-field>
-
-    <screen-field label="意见正文" required label-width="72px" :error="error">
-      <div class="record-panel__opinion">
-        <screen-input
-          v-model="form.opinion"
-          type="textarea"
-          :rows="5"
-          :maxlength="maxLength"
-          :invalid="!!error"
-          placeholder="请填写论证结论与审核意见，不超过 1000 字"
-        />
-        <!-- ★ 原型硬性要素：0/1000 实时计数 -->
-        <span class="record-panel__count" :class="{ 'is-full': isFull }">{{ opinionLength }}/{{ maxLength }}</span>
-      </div>
-    </screen-field>
-
-    <screen-field label="快捷短语" label-width="72px">
-      <div class="record-panel__phrases">
-        <screen-button
-          v-for="phrase in quickPhrases"
-          :key="phrase"
-          size="sm"
-          :type="form.action === phrase ? 'primary' : 'default'"
-          @click="applyPhrase(phrase)"
-        >
-          {{ phrase }}
-        </screen-button>
-      </div>
-      <p class="record-panel__tip">
-        点击短语回填到意见框（结论短语记为「{{ form.action || '未选择' }}」），回填后可继续编辑
-      </p>
-    </screen-field>
-
-    <screen-field label="附件" label-width="72px">
-      <div class="record-panel__attach">
-        <screen-upload
-          :action="uploadAction"
-          :headers="uploadHeaders"
-          :data="{ biz: bizPath }"
-          :allowed-ext="MATERIAL_ALLOWED_EXT"
-          :max-size-mb="MATERIAL_MAX_SIZE_MB"
-          :disabled="uploading"
-          button-text="上传附件"
-          @success="handleUploadSuccess"
-          @error="handleUploadError"
-          @reject="handleUploadReject"
-          @uploading-change="uploading = $event"
-        />
-        <span class="record-panel__hint">
-          {{ MATERIAL_ALLOWED_EXT_TEXT }}，单文件不超过 {{ MATERIAL_MAX_SIZE_MB }}MB
-        </span>
-      </div>
-
-      <ul v-if="attachments.length" class="record-panel__files">
-        <li v-for="(item, index) in attachments" :key="item.storePath || index">
-          <screen-icon name="paperclip" :size="13" />
-          <button type="button" class="record-panel__file-name" @click="openAttachment(item)">
-            {{ item.fileName }}
-          </button>
-          <span class="record-panel__file-size">{{ formatSize(item.fileSize) }}</span>
-          <button type="button" class="record-panel__file-remove" @click="removeAttachment(index)">移除</button>
-        </li>
-      </ul>
-    </screen-field>
-
-    <screen-field label="办理状态" label-width="72px">
-      <div class="record-panel__status">
-        <screen-radio-group
-          v-model="syncStatus"
-          :options="syncOptions"
-          size="sm"
-          aria-label="是否同时更新办理状态"
-        />
+    <!--
+      字段区自己滚动、提交按钮常驻底部：
+      右栏是定高面板（ScreenPanel 内部 overflow: hidden），表单比面板高时
+      按钮会被裁在面板外、根本点不到 —— 只能靠这里把「滚动」和「按钮」分开。
+    -->
+    <div class="record-panel__body">
+      <screen-field label="记录类型" label-width="72px">
         <screen-select
-          v-if="syncStatus === '1'"
-          v-model="targetStatus"
-          class="record-panel__status-select"
-          :options="statusOptions"
-          placeholder="选择目标办理状态"
-          aria-label="目标办理状态"
+          v-model="form.recordType"
+          :options="recordTypeOptions"
+          aria-label="记录类型"
         />
-      </div>
-      <p class="record-panel__tip">
-        当前办理状态：<b>{{ currentStatus || '未办理' }}</b>；默认「仅登记意见」——
-        登记意见不会自动改办理状态（保持「系统只存不推」的口径）
-      </p>
-    </screen-field>
+      </screen-field>
+
+      <screen-field label="意见正文" required label-width="72px" :error="error">
+        <div class="record-panel__opinion">
+          <screen-input
+            v-model="form.opinion"
+            type="textarea"
+            :rows="5"
+            :maxlength="maxLength"
+            :invalid="!!error"
+            placeholder="填写论证结论与审核意见"
+          />
+          <!-- ★ 原型硬性要素：0/1000 实时计数 -->
+          <span class="record-panel__count" :class="{ 'is-full': isFull }">
+            {{ opinionLength }}/{{ maxLength }}
+          </span>
+        </div>
+      </screen-field>
+
+      <screen-field label="快捷短语" label-width="72px">
+        <div class="record-panel__phrases">
+          <screen-button
+            v-for="phrase in quickPhrases"
+            :key="phrase"
+            size="sm"
+            :type="form.action === phrase ? 'primary' : 'default'"
+            @click="applyPhrase(phrase)"
+          >
+            {{ phrase }}
+          </screen-button>
+        </div>
+      </screen-field>
+
+      <screen-field label="附件" label-width="72px">
+        <div class="record-panel__attach">
+          <screen-upload
+            :action="uploadAction"
+            :headers="uploadHeaders"
+            :data="{ biz: bizPath }"
+            :allowed-ext="MATERIAL_ALLOWED_EXT"
+            :max-size-mb="MATERIAL_MAX_SIZE_MB"
+            :disabled="uploading"
+            button-text="上传附件"
+            @success="handleUploadSuccess"
+            @error="handleUploadError"
+            @reject="handleUploadReject"
+            @uploading-change="uploading = $event"
+          />
+          <span class="record-panel__hint">{{ MATERIAL_ALLOWED_EXT_TEXT }}，≤{{ MATERIAL_MAX_SIZE_MB }}MB</span>
+        </div>
+
+        <ul v-if="attachments.length" class="record-panel__files">
+          <li v-for="(item, index) in attachments" :key="item.storePath || index">
+            <screen-icon name="paperclip" :size="13" />
+            <button type="button" class="record-panel__file-name" @click="openAttachment(item)">
+              {{ item.fileName }}
+            </button>
+            <span class="record-panel__file-size">{{ formatSize(item.fileSize) }}</span>
+            <button type="button" class="record-panel__file-remove" @click="removeAttachment(index)">移除</button>
+          </li>
+        </ul>
+      </screen-field>
+
+      <screen-field label="办理状态" label-width="72px">
+        <div class="record-panel__status">
+          <screen-radio-group
+            v-model="syncStatus"
+            :options="syncOptions"
+            size="sm"
+            aria-label="是否同时更新办理状态"
+          />
+          <screen-select
+            v-if="syncStatus === '1'"
+            v-model="targetStatus"
+            class="record-panel__status-select"
+            :options="statusOptions"
+            placeholder="选择目标状态"
+            aria-label="目标办理状态"
+          />
+          <span class="record-panel__current">当前 {{ currentStatus || '未办理' }}</span>
+        </div>
+      </screen-field>
+    </div>
 
     <div class="record-panel__submit">
       <screen-button
@@ -374,22 +368,25 @@ export default {
 .record-panel {
   display: flex;
   flex-direction: column;
-  gap: var(--screen-space-3);
+  flex: 1 1 auto;
   min-width: 0;
+  min-height: 0;
 
-  &__notice {
+  /*
+    ★ 定高面板里的「表单比面板高」只能这样解：字段区自己滚，提交按钮不参与滚动。
+      右栏 ScreenPanel 的 body 是 overflow: hidden 的定高容器，表单整体撑出去时
+      按钮会被裁在面板下沿之外 —— 用户看到的就是「没有保存按钮」。
+  */
+  &__body {
+    flex: 1 1 auto;
     display: flex;
-    align-items: flex-start;
-    gap: 6px;
-    margin: 0;
-    padding: var(--screen-space-3);
-    font-size: var(--screen-font-xs);
-    line-height: 1.6;
-    color: var(--screen-warning);
-    background: var(--screen-row-alt);
-    border: 1px solid var(--screen-border-soft);
-    border-left: 3px solid var(--screen-warning);
-    border-radius: var(--screen-radius);
+    flex-direction: column;
+    gap: var(--screen-space-3);
+    min-height: 0;
+    padding-right: 2px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    .screen-scrollbar();
   }
 
   &__opinion {
@@ -418,16 +415,9 @@ export default {
     gap: var(--screen-space-2);
   }
 
-  &__tip {
-    margin: 6px 0 0;
+  &__current {
     font-size: var(--screen-font-xs);
-    line-height: 1.6;
     color: var(--screen-text-mute);
-
-    b {
-      color: var(--screen-text-sub);
-      font-weight: 500;
-    }
   }
 
   &__attach {
@@ -499,10 +489,12 @@ export default {
   }
 
   &__submit {
+    flex: 0 0 auto;
     display: flex;
     align-items: center;
     gap: var(--screen-space-2);
-    padding-top: var(--screen-space-2);
+    margin-top: var(--screen-space-3);
+    padding-top: var(--screen-space-3);
     border-top: 1px solid var(--screen-border-soft);
   }
 }

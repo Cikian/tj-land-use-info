@@ -124,6 +124,8 @@ import {
   docStatusTone,
   docUrgencyTone,
   secretTone,
+  docArchiveText,
+  docArchiveTone,
   joinInfo,
   buildBizPath
 } from '../../constants'
@@ -143,18 +145,15 @@ export default {
       return this.docType === 'send' ? '发文详情' : '收文详情'
     },
     /**
-     * 归档情况文案与语气：以档案真实状态（archiveStatus）为准。
-     * 只有 archiveId、没有 archiveStatus 的历史数据才回落到「已归档」，
-     * 这样「无附件 → 档案归档中」的记录不会被详情页说成已归档。
+     * 归档情况文案与语气：口径见 constants.js 的 docArchiveText——
+     * 回答「这条公文有没有归入案卷」，案卷自身的 未归档 / 审核中 不改变这个结论
+     * （复用同项目案卷时旧卷状态不会被改写，详见 constants.js 的说明）。
      */
     archiveText () {
-      if (!this.doc || !this.doc.archiveId) return '未归档'
-      return this.doc.archiveStatus || '已归档'
+      return docArchiveText(this.doc)
     },
     archiveTone () {
-      if (!this.doc || !this.doc.archiveId) return 'muted'
-      if (!this.doc.archiveStatus || this.doc.archiveStatus === '已归档') return 'success'
-      return 'info'
+      return docArchiveTone(this.doc)
     },
     attachments () {
       return (this.doc && this.doc.attachments) || []

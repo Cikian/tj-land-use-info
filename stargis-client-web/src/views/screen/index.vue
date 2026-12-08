@@ -155,9 +155,10 @@
     <analysis-screen v-else-if="activeMenu === 'analysis'" ref="analysis" class="land-screen__module" />
 
     <!--
-      ===== 查询统计：整页模块（左二级导航 + 条件/分析结果/结果表） =====
-      ★ 与数据管理同理**不加 stage-hit**：结果表里常要照着地图核编号，
-        容器保持 pointer-events: none，交互由 query/index.vue 自己开启。
+      ===== 查询统计：整页模块（左页签导航 + 右检索条件 + 底部结果表，三块都可折叠） =====
+      ★ 与数据管理同理**不加 stage-hit**：结果表里常要照着地图核编号、点「定位」
+        也要能看见地块高亮，容器保持 pointer-events: none，交互由 query/index.vue
+        与各页签自己开启。
     -->
     <query-screen
       v-else-if="activeMenu === 'query'"
@@ -401,8 +402,10 @@ const DATA_TABS = ['landImport', 'land', 'facility', 'facilityImport', 'attachme
 /**
  * 查询统计页允许直接落到某个页签：/screen/query?tab=facility
  * （与 src/views/screen/query/constants.js 的 QUERY_TABS 保持一致）
+ * ★ 2026-12-03：`warning` 已随 29 环节停用一起下线（分级预警的分子分母都来自环节），
+ *   白名单同步去掉它，否则深链 ?tab=warning 会进到一个已不存在的页签。
  */
-const QUERY_TABS = ['land', 'facility', 'advanced', 'warning']
+const QUERY_TABS = ['land', 'facility', 'advanced']
 
 /**
  * 氛围蒙版与面板的尺寸关系（取自设计稿）：
@@ -668,14 +671,15 @@ export default {
        * ★ 2026-11 需求：左右面板可拖动改宽、下方面板可拖动改高、
        *   三块都能折叠；状态按页面持久化（localStorage），切页/刷新后保持。
        *   共用件见 components/screen/panelLayout.js 与 README 6.4。
-       * ★ mapLayout / analysisLayout / dataLayout 取的是**同一份模块级单例**：
-       *   页面组件内部也用 usePanelLayout('map') 等，父组件拿同一对象只为
-       *   渲染氛围蒙版（蒙版要跟着面板宽高 / 折叠一起变，见下面的 computed）。
+       * ★ mapLayout / analysisLayout / dataLayout / queryLayout 取的是**同一份
+       *   模块级单例**：页面组件内部也用 usePanelLayout('map') 等，父组件拿同一
+       *   对象只为渲染氛围蒙版（蒙版要跟着面板宽高 / 折叠一起变，见下面的 computed）。
        */
       layout: usePanelLayout('home'),
       mapLayout: usePanelLayout('map'),
       analysisLayout: usePanelLayout('analysis'),
       dataLayout: usePanelLayout('data'),
+      queryLayout: usePanelLayout('query'),
       warningData: { city: [], district: [], plot: [] },
       warningTabs,
       plotWarning: emptyPlotWarning(),
@@ -779,14 +783,16 @@ export default {
      *   父组件拿到的 mapLayout / analysisLayout / dataLayout 与子页面是同一个
      *   响应式对象，子页面一拖动，这里就跟着重算。
      *
-     * ★ 没有三块面板的页面（档案 / 提级论证 / 查询统计）返回 null：
+     * ★ 没有三块面板的页面（档案 / 提级论证）返回 null：
      *   模板不传 style，蒙版保持设计稿定尺（560 / 286），行为与改造前一致。
+     *   ★ 查询统计（2026-12-01 起）也有左右下三块抽屉了，所以不再走 null 分支。
      */
     vignetteLayout () {
       if (this.isHomeLayout) return this.layout
       if (this.activeMenu === 'map') return this.mapLayout
       if (this.activeMenu === 'analysis') return this.analysisLayout
       if (this.activeMenu === 'data') return this.dataLayout
+      if (this.activeMenu === 'query') return this.queryLayout
       return null
     },
 

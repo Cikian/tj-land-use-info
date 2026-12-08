@@ -307,6 +307,46 @@
     </update>
 
     <!-- ================= 关联扫描件（只读 t_archive） ================= -->
+    <!--
+      ★ 已关联的扫描件（1:N，来源 t_completion_archive_link）。
+        与下面的 selectRelatedArchives 是两件事，别混：
+          · 本语句 = 「这条历史档案实际挂了哪几份」（关联表 JOIN t_archive）
+          · selectRelatedArchives = 「本项目下有哪些档案可以挂」（候选，挑档案用）
+
+        口径：JOIN 掉 t_archive.del_flag = 1（档案被软删就不算一份），
+              但关联行保留 —— 档案恢复后自动重新生效。
+        排序：主扫描件恒在最前，其余按 sort_no、关联时间、档案号。
+    -->
+    <select id="selectLinkedArchives" resultType="org.jeecg.modules.land.archive.completion.vo.RelatedArchiveVO">
+        SELECT
+            a.`id`               AS id,
+            a.`archive_no`       AS archiveNo,
+            a.`archive_name`     AS archiveName,
+            a.`archive_type`     AS archiveType,
+            a.`secret_level`     AS secretLevel,
+            a.`retention`        AS retention,
+            a.`archive_year`     AS archiveYear,
+            a.`archive_date`     AS archiveDate,
+            a.`status`           AS status,
+            a.`xzqh`             AS xzqh,
+            a.`responsible_dept` AS responsibleDept,
+            a.`facility_id`      AS facilityId,
+            a.`ptxmmc`           AS ptxmmc,
+            a.`crzdbh`           AS crzdbh,
+            a.`dkmc`             AS dkmc,
+            a.`ptsslb`           AS ptsslb,
+            a.`file_count`       AS fileCount,
+            a.`total_size`       AS totalSize,
+            a.`remark`           AS remark,
+            a.`create_time`      AS createTime,
+            l.`id`               AS linkId,
+            l.`is_primary`       AS isPrimary
+        FROM `t_completion_archive_link` l
+        JOIN `t_archive` a ON a.`id` = l.`archive_id` AND a.`del_flag` = 0
+        WHERE l.`completion_id` = #{completionId}
+        ORDER BY l.`is_primary` DESC, l.`sort_no`, l.`create_time`, a.`archive_no`
+    </select>
+
     <!-- 该档案对应的全部扫描件：配套项目ID 优先，为空时退回按出让宗地编号匹配 -->
     <select id="selectRelatedArchives" resultType="org.jeecg.modules.land.archive.completion.vo.RelatedArchiveVO">
         SELECT

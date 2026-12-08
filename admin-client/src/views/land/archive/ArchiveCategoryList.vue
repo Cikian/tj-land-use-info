@@ -6,7 +6,7 @@
         <h2 class="page-head__title">档案类别管理</h2>
         <p class="page-head__desc">
           设置档案类别树：新建一级/子级类别，支持更名、排序、拖拽调整、停用与移除。
-          移除类别前请先确保该类别下没有子类别与档案。
+          移除时可把该类别下的卷内文件一并迁到其他类别，子类别随之移除。
         </p>
       </div>
       <div class="page-head__actions">
@@ -131,18 +131,20 @@
             <a-button v-has="'land:archiveCategory:status'" :loading="statusLoading" @click="toggleStatus()">
               {{ selected.status === 1 ? '停用' : '启用' }}
             </a-button>
-            <a-tooltip :title="deleteDisabledReason">
-              <span v-has="'land:archiveCategory:delete'">
-                <a-popconfirm
-                  title="移除后不可恢复，确定移除该类别吗？"
-                  okText="确定移除"
-                  cancelText="取消"
-                  :disabled="!!deleteDisabledReason"
-                  @confirm="handleDelete()">
-                  <a-button type="danger" icon="delete" :disabled="!!deleteDisabledReason">移除</a-button>
-                </a-popconfirm>
-              </span>
-            </a-tooltip>
+            <!--
+              「移除」与「合并到…」是同一个后端动作（迁移文件 + 删整棵子树），
+              只是说法不同：想清掉一个建错的类别点移除，想消灭重复类别点合并。
+              风险差异用按钮颜色区分（危险色 vs 主色）。
+            -->
+            <a-button
+              v-has="'land:archiveCategory:delete'"
+              icon="swap"
+              @click="handleMigrate('merge')">合并到…</a-button>
+            <a-button
+              v-has="'land:archiveCategory:delete'"
+              type="danger"
+              icon="delete"
+              @click="handleMigrate('remove')">移除</a-button>
           </div>
 
           <div class="detail-panel__body">
@@ -207,6 +209,7 @@
     </div>
 
     <archive-category-modal ref="modal" @ok="onModalOk()" />
+    <category-migrate-modal ref="migrate" @ok="onMigrateOk()" />
   </a-card>
 </template>
 
@@ -214,11 +217,11 @@
   import {
     queryArchiveCategoryTree,
     editArchiveCategory,
-    deleteArchiveCategory,
     sortArchiveCategory,
     changeArchiveCategoryStatus
   } from '@/api/land/archiveCategory'
   import ArchiveCategoryModal from './modules/ArchiveCategoryModal'
+  import CategoryMigrateModal from './modules/CategoryMigrateModal'
   import resetOnActivate from '../mixins/resetOnActivate'
 
   /**
@@ -226,11 +229,12 @@
    *
    * 交互约定：
    *  - 左树右详情；树支持拖拽排序（同级）与拖拽换上级，也提供「上移/下移」按钮作为键盘可达的替代操作。
-   *  - 移除类别前做前置校验：有子类别 → 不可移除；有档案 → 不可移除（t_archive 未建表时后端跳过，页面给出说明）。
+   *  - 移除 / 合并走同一个弹窗：子树内有卷内文件时必须选一个目标类别，后端一次完成
+   *    「批量迁移 + 删整棵子树」；子树为空时直接删（不再要求从下往上一层层删子类别）。
    */
   export default {
     name: 'ArchiveCategoryList',
-    components: { ArchiveCategoryModal },
+    components: { ArchiveCategoryModal, CategoryMigrateModal },
     /*
      * 普通离开再进入时清关键条件、重查（清单 P2-01）。
      * 本页的「关键字 + 状态筛选」会把类别树剪成一小撮，留在缓存里回来就以为类别只剩这些；
@@ -345,18 +349,6 @@
       },
       canMoveDown () {
         return this.selectedIndex > -1 && this.selectedIndex < this.siblingList.length - 1
-      },
-      deleteDisabledReason () {
-        if (!this.selected) {
-          return '请先选择类别'
-        }
-        if (this.childCount > 0) {
-          return `该类别下存在 ${this.childCount} 个子类别，请先移除子类别`
-        }
-        if (this.showArchiveCount && this.selected.archiveCount > 0) {
-          return `该类别及子类下存在 ${this.selected.archiveCount} 个档案文件，无法移除`
-        }
-        return ''
       },
       emptyText () {
         if (this.isFiltering) {
@@ -572,24 +564,28 @@
       onModalOk () {
         this.loadTree()
       },
-      handleDelete () {
+      /**
+       * 移除 / 合并：都交给迁移弹窗。
+       *
+       * 以前「有子类别 / 有档案」直接禁用按钮，用户只能去档案维护逐个文件改类别、
+       * 再一个个删子类别（2026-12-01 用户反馈）。现在弹窗里选一个目标类别，
+       * 一次把整棵子树的文件迁走、把整棵子树删掉。
+       *
+       * @param {string} mode remove 移除 / merge 合并到其他类别
+       */
+      handleMigrate (mode) {
         const target = this.selected
         if (!target) {
+          this.$message.warning('请先选择类别')
           return
         }
-        deleteArchiveCategory(target.id).then(res => {
-          if (res.success) {
-            this.$message.success(res.message || '移除成功')
-            if (this.selectedKeys.length && this.selectedKeys[0] === target.id) {
-              this.selectedKeys = []
-              this.selected = null
-            }
-            this.loadTree()
-          } else {
-            // 前置校验不通过时，后端返回「该类别（含子类别）下存在 N 个档案文件，无法移除」等业务提示
-            this.$message.warning(res.message)
-          }
-        })
+        this.$refs.migrate.open(target, mode)
+      },
+      /** 迁移 / 合并成功：源类别（及其子树）已经不在树上，清选中重查 */
+      onMigrateOk () {
+        this.selectedKeys = []
+        this.selected = null
+        this.loadTree()
       },
       // ------------------------------------------------------------------
       // 排序 / 移动

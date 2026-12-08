@@ -8,11 +8,19 @@ import org.apache.commons.lang.StringUtils;
 import org.apache.shiro.SecurityUtils;
 import org.jeecg.common.exception.JeecgBootException;
 import org.jeecg.common.system.vo.LoginUser;
+import org.jeecg.modules.land.archive.dto.ArchiveCategoryMigrateDTO;
 import org.jeecg.modules.land.archive.dto.ArchiveCategorySortDTO;
+import org.jeecg.modules.land.archive.entity.Archive;
 import org.jeecg.modules.land.archive.entity.ArchiveCategory;
+import org.jeecg.modules.land.archive.entity.ArchiveLog;
 import org.jeecg.modules.land.archive.mapper.ArchiveCategoryMapper;
+import org.jeecg.modules.land.archive.mapper.ArchiveMapper;
 import org.jeecg.modules.land.archive.service.IArchiveCategoryService;
+import org.jeecg.modules.land.archive.service.IArchiveLogService;
+import org.jeecg.modules.land.archive.vo.ArchiveCategoryImpactVO;
+import org.jeecg.modules.land.archive.vo.ArchiveCategoryMigrateResultVO;
 import org.springframework.beans.BeanUtils;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -61,6 +69,19 @@ public class ArchiveCategoryServiceImpl
 
     /** t_archive_file 表是否存在的本地缓存（首次访问时探测） */
     private volatile Boolean archiveTablePresent;
+
+    @Autowired
+    private IArchiveLogService archiveLogService;
+
+    /**
+     * 只用来回查案卷号（写「卷内文件类别迁移」操作记录时要带上 DA-…）。
+     *
+     * <p>★ 为什么注入 Mapper 而不是 {@code IArchiveService}：
+     * {@code ArchiveServiceImpl} 反过来依赖本服务，注入它就成了循环依赖
+     * （Spring Boot 2.6 默认禁止，起不来）。
+     */
+    @Autowired
+    private ArchiveMapper archiveMapper;
 
     // ==================================================================
     // 查询
@@ -325,6 +346,182 @@ public class ArchiveCategoryServiceImpl
             refreshParentFlags(parentId);
         }
         log.info("移除档案类别成功：id={}, name={}", id, category.getName());
+    }
+
+    // ==================================================================
+    // 迁移并移除 / 合并（页面「移除」「合并到…」的统一实现）
+    // ==================================================================
+
+    @Override
+    public ArchiveCategoryImpactVO queryImpact(String id) {
+        ArchiveCategory category = requireCategory(id);
+        if (!archiveTableExists()) {
+            // 与 remove 的前置校验同一条口径：校验不可用就别说「0 个文件」，否则弹窗会骗用户
+            throw new JeecgBootException("暂时无法校验该类别下的档案文件引用，请稍后重试");
+        }
+        ArchiveCategoryImpactVO impact = new ArchiveCategoryImpactVO()
+                .setCategoryId(category.getId())
+                .setCategoryName(category.getName())
+                .setFullPathName(buildFullPathName(category))
+                .setChildCategoryCount(count(
+                        new QueryWrapper<ArchiveCategory>().eq("parent_id", category.getId())))
+                .setDescendantCategoryCount(Math.max(0L, countSubtree(category.getPath()) - 1));
+        if (StringUtils.isNotBlank(category.getPath())) {
+            List<Map<String, Object>> groups = baseMapper.countFilesGroupByArchive(category.getPath());
+            long files = 0L;
+            for (Map<String, Object> group : groups) {
+                Object cnt = group.get("cnt");
+                files += cnt == null ? 0L : Long.parseLong(String.valueOf(cnt));
+            }
+            impact.setFileCount(files).setArchiveCount(groups.size());
+        }
+        return impact;
+    }
+
+    /**
+     * 迁移并移除：整棵子树的卷内文件改挂目标类别 → 写操作记录 → 逻辑删除整棵子树。
+     *
+     * <p><b>为什么是一件事而不是两步（先改文件再删类别）</b>：分两步做的话，
+     * 用户中间放弃就留下「文件都迁走了、旧类别还在」的半成品；而「一个个文件去改」
+     * 正是这次要消灭的痛点（2026-12-01 用户反馈）。
+     *
+     * <p><b>为什么整棵子树一起删</b>：迁移范围也是整棵子树，迁完子树里必然一个文件都不剩，
+     * 再要求用户「从上往下一个个删子类别」纯属往返。
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public ArchiveCategoryMigrateResultVO deleteWithMigrate(ArchiveCategoryMigrateDTO dto) {
+        if (dto == null || StringUtils.isBlank(dto.getId())) {
+            throw new JeecgBootException("缺少类别ID");
+        }
+        ArchiveCategory category = requireCategory(dto.getId());
+        // path 是「整棵子树」的唯一匹配依据；脏了就不能按子树迁移，硬删会把文件指到已删类别上
+        if (StringUtils.isBlank(category.getPath())) {
+            throw new JeecgBootException("类别「" + category.getName() + "」的树路径为空，请先修复该类别再移除");
+        }
+        if (!archiveTableExists()) {
+            throw new JeecgBootException("暂时无法校验该类别下的档案文件引用，请稍后重试");
+        }
+        long fileCount = queryArchiveCountOfSubtree(category.getId(), category.getPath());
+
+        ArchiveCategory target = null;
+        String targetName = null;
+        int migratedFileCount = 0;
+        int affectedArchiveCount = 0;
+        if (fileCount > 0) {
+            if (StringUtils.isBlank(dto.getTargetCategoryId())) {
+                throw new JeecgBootException("该类别（含子类别）下存在 " + fileCount
+                        + " 个档案文件，请先选择这些文件要迁移到的类别");
+            }
+            target = getById(dto.getTargetCategoryId().trim());
+            if (target == null) {
+                throw new JeecgBootException("目标类别不存在或已被移除，请重新选择");
+            }
+            if (!Integer.valueOf(ArchiveCategory.STATUS_ENABLED).equals(target.getStatus())) {
+                throw new JeecgBootException("目标类别「" + target.getName() + "」已停用，不能作为迁移目标");
+            }
+            if (!Integer.valueOf(1).equals(target.getIsLeaf())) {
+                throw new JeecgBootException("「" + target.getName() + "」还有下级类别，请选择到最末一级");
+            }
+            if (isSelfOrDescendant(target, category.getPath())) {
+                throw new JeecgBootException("不能把文件迁到正在移除的类别自身或其子类别中");
+            }
+            if (StringUtils.isBlank(target.getPath())) {
+                throw new JeecgBootException("目标类别「" + target.getName() + "」的树路径为空，请先修复该类别");
+            }
+            targetName = buildFullPathName(target);
+            List<Map<String, Object>> groups = baseMapper.countFilesGroupByArchive(category.getPath());
+            migratedFileCount = baseMapper.migrateFilesCategory(category.getPath(), target.getId(),
+                    target.getPath(), targetName);
+            affectedArchiveCount = groups == null ? 0 : groups.size();
+            if (migratedFileCount != fileCount) {
+                // 不抛异常：迁移已经写进去了，回滚会把已迁的那部分也吐回去。
+                // 但必须 warn，让「影响 N 个文件」与回执数字的差额能被查到。
+                log.warn("类别迁移行数与前置统计不一致：categoryId={}, 统计={}, 实际={}",
+                        category.getId(), fileCount, migratedFileCount);
+            }
+            writeMigrateLogs(groups, category, targetName, target);
+        }
+
+        int removed = baseMapper.softDeleteByPathPrefix(category.getPath(), currentUsername());
+        if (removed <= 0) {
+            throw new JeecgBootException("类别移除失败，请刷新后重试");
+        }
+        String parentId = normalizeParentId(category.getParentId());
+        if (parentId != null) {
+            refreshParentFlags(parentId);
+        }
+        log.info("类别迁移并移除成功：id={}, name={}, 迁移文件 {} 个 → 类别 {}（{}），移除类别 {} 个，涉及案卷 {} 个",
+                category.getId(), category.getName(), migratedFileCount,
+                target == null ? null : target.getId(), targetName, removed, affectedArchiveCount);
+        return new ArchiveCategoryMigrateResultVO()
+                .setRemovedCategoryCount(removed)
+                .setMigratedFileCount(migratedFileCount)
+                .setAffectedArchiveCount(affectedArchiveCount)
+                .setTargetCategoryId(target == null ? null : target.getId())
+                .setTargetCategoryName(targetName)
+                .setSourcePathName(buildFullPathName(category));
+    }
+
+    /**
+     * 按案卷写「卷内文件类别迁移」操作记录。
+     *
+     * <p>一个案卷一条（不是一文件一条）：操作记录是给人看时间线的，
+     * 迁 30 个文件就刷 30 条会把整卷的历史淹掉；条数在文案里写明，需要细查时按文件维度看卷内文件页签。
+     */
+    private void writeMigrateLogs(List<Map<String, Object>> groups, ArchiveCategory source,
+                                  String targetName, ArchiveCategory target) {
+        if (groups == null || groups.isEmpty()) {
+            return;
+        }
+        List<String> archiveIds = new ArrayList<>();
+        Map<String, Integer> countByArchive = new HashMap<>();
+        for (Map<String, Object> group : groups) {
+            Object id = group.get("archiveId");
+            if (id == null) {
+                continue;
+            }
+            String archiveId = String.valueOf(id);
+            Object cnt = group.get("cnt");
+            archiveIds.add(archiveId);
+            countByArchive.put(archiveId, cnt == null ? 0 : Integer.parseInt(String.valueOf(cnt)));
+        }
+        if (archiveIds.isEmpty()) {
+            return;
+        }
+        // 案卷号只为「操作记录里能认出是哪一卷」；案卷已删时取不到，记录照写
+        Map<String, String> archiveNoById = new HashMap<>();
+        for (Archive archive : archiveMapper.selectBatchIds(archiveIds)) {
+            archiveNoById.put(archive.getId(), archive.getArchiveNo());
+        }
+        String sourceName = buildFullPathName(source);
+        for (String archiveId : archiveIds) {
+            archiveLogService.record(archiveId, null, ArchiveLog.ACTION_EDIT,
+                    "卷内文件类别迁移：「" + sourceName + "」→「" + targetName + "」，"
+                            + countByArchive.get(archiveId) + " 个文件（旧类别「" + source.getName() + "」已移除）",
+                    archiveNoById.get(archiveId));
+        }
+    }
+
+    /** 取类别，不存在统一按业务提示抛出 */
+    private ArchiveCategory requireCategory(String id) {
+        if (StringUtils.isBlank(id)) {
+            throw new JeecgBootException("缺少类别ID");
+        }
+        ArchiveCategory category = getById(id.trim());
+        if (category == null) {
+            throw new JeecgBootException("未找到对应的档案类别");
+        }
+        return category;
+    }
+
+    /** 整棵子树的类别数（含自身）；path 异常时只算自己 */
+    private long countSubtree(String path) {
+        if (StringUtils.isBlank(path)) {
+            return 1L;
+        }
+        return count(new QueryWrapper<ArchiveCategory>()
+                .and(w -> w.eq("path", path).or().likeRight("path", path + PATH_SEPARATOR)));
     }
 
     // ==================================================================

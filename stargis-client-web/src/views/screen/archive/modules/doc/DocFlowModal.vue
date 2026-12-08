@@ -36,8 +36,8 @@
           </div>
           <div class="doc-flow__head-tags">
             <screen-tag :tone="docStatusTone(doc.status)" size="sm">{{ doc.status || '—' }}</screen-tag>
-            <screen-tag :tone="doc.archiveId ? 'success' : 'muted'" size="sm">
-              {{ doc.archiveId ? '已归档' : '未归档' }}
+            <screen-tag :tone="docArchiveTone(doc)" size="sm">
+              {{ docArchiveText(doc) }}
             </screen-tag>
             <screen-tag v-if="doc.urgency" :tone="docUrgencyTone(doc.urgency)" size="sm">
               {{ doc.urgency }}
@@ -176,7 +176,7 @@ import {
   rejectDocReceive,
   finishDocReceive,
 } from '@/api/land/document'
-import { DOC_FLOW_ACTIONS, docStatusTone, docFlowTone, docUrgencyTone, joinInfo } from '../../constants'
+import { DOC_FLOW_ACTIONS, docStatusTone, docFlowTone, docUrgencyTone, docArchiveText, docArchiveTone, joinInfo } from '../../constants'
 
 export default {
   name: 'DocFlowModal',
@@ -258,6 +258,8 @@ export default {
     docStatusTone,
     docFlowTone,
     docUrgencyTone,
+    docArchiveText,
+    docArchiveTone,
 
     /* ---------------- 对外入口 ---------------- */
 

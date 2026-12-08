@@ -54,8 +54,9 @@
     </template>
 
     <template slot="archiveCount" slot-scope="text, record">
+      <!-- 1:N：text = 已关联份数（后端按关联表算），0 份时给出「未挂」入口 -->
       <span v-if="text" class="completion-table__link" @click="$emit('link', record)">
-        {{ text }} 份<template v-if="record.archiveId">（已关联）</template>
+        {{ text }} 份
       </span>
       <a v-else class="completion-table__muted-link" @click="$emit('link', record)">未挂扫描件</a>
     </template>
@@ -195,9 +196,9 @@
       dotColor (status) {
         return digitizeDotColor(status)
       },
-      /** 矛盾记录：状态已数字化，但一个扫描件都没挂 */
+      /** 矛盾记录：状态已数字化，但一个扫描件都没挂（1:N 后按份数判断更准） */
       isContradictory (record) {
-        return !!record && record.digitizeStatus === '已数字化' && !record.archiveId
+        return !!record && record.digitizeStatus === '已数字化' && !record.archiveCount
       }
     }
   }

@@ -2,12 +2,11 @@
   <!--
     FacilityDetailModal 配套项目详情
     --------------------------------
-    全屏弹窗 + 四个页签：
+    全屏弹窗 + 三个页签：
       基本信息 —— 53 个字段按 6 组（标识与属性 / 参建单位 / 前期审批与进度 /
                   档案要件（历史，只读）/ 说明 / 录入信息）分组展示
-      配套流程 —— 29 环节的**权威视图**（ProcessTreePanel 本体，可改状态与备注、
-                  整屏保存），在本页签内嵌，不再是另开一个整屏弹窗
-      附件 —— 该配套的附件列表（按 bizType=facility 查）
+      附件 —— 材料类型目录树（13 类材料全列，缺的那几类也看得见）；
+                  可直接在树上上传 / 删除附件，不必再跳到「配套附件管理」页签
       操作记录 —— 字段级变更（走 `/land/data/recycle/history`，
                   这是「按业务对象取操作记录」的唯一入口，与宗地用的
                   `/landAdmin/history` 同一份数据、不同通道）
@@ -18,21 +17,22 @@
       实际文件在新系统的统一附件模块里，标志位只是历史口径。
       所以这一组老实标明「历史标志位」，并在旁边给出「看实际文件请翻附件页签」。
 
-    ★ 「配套流程」为什么改成内嵌（2026-11-24，原先是一个独立的整屏弹窗）：
-      配套流程回答的是「这条配套做到哪一步」，与基本信息、附件、操作记录是同一个
-      对象的四个侧面。挂成另一个弹窗的代价是：列表上要同时摆「详情」和「配套流程」
-      两个入口，用户得先判断点哪个，而两个打开的都是同一条配套。
-      现在详情只上抛一个门，配套流程是它的一页。
-      ★ 能内嵌的前提是 ProcessTreePanel 已经不是弹窗（自身没有 ScreenModal 包裹）：
-        外层 ScreenModal 的对话框是 `v-if="visible"`，如果内嵌进去的还是一个弹窗，
-        「关详情」就会连面板一起销毁（这正是此前 P1-01 回归的成因）。
+    ★★ 2026-12-03：「配套流程」页签整体下线（业务决定停用 29 环节）。
+      业务反馈：配套信息是按单位统一收表填报的，现场不会「完成一个环节报一次」，
+      也报不出每个环节的起止时间 —— 这套逐环节表单对他们只是额外的录入负担。
+      因此详情只留「基本信息 / 附件 / 操作记录」三页签；环节的填报、
+      列表里的进度/逾期、查询统计里的预警页签一并停用。
+      ★ 只下掉入口：**不删数据、不删表、不删后端接口**（`t_process_configuration` /
+        `t_facility_process` 与历史进度都留在库里，将来业务要恢复时接回即可）。
+      ★ 原来的 `ProcessTreePanel.vue` / `ProcessItemModal.vue` 因此不再被任何页面引用
+        （文件保留，头注释标明已停用），免得下一个人以为还在用。
 
     公开方法：
-      open(record, tab)  按列表行打开；tab 可指定初始页签（'process' 直接落到配套流程）
+      open(record)  按列表行打开
     事件：
       edit(detail)          点「编辑」时抛出
       remove(detail)        点「移除」时抛出
-      changed               配套流程里的进度已落库，父页面据此刷新列表
+      changed               附件增删后抛出，父页面据此刷新列表的附件数
   -->
   <screen-modal
     :visible="visible"
@@ -60,9 +60,6 @@
         </screen-tag>
       </div>
 
-      <screen-button size="sm" icon="layers" :disabled="!detail" @click="handleOpenProcess">
-        配套流程
-      </screen-button>
       <screen-button size="sm" icon="edit" :disabled="!detail" @click="handleEdit">编辑</screen-button>
       <screen-popconfirm
         title="移除后可在「数据更新与移除」里恢复，确定移除该配套项目吗？"
@@ -145,43 +142,52 @@
         </screen-loading>
       </div>
 
-      <!-- ================= 配套流程（29 环节，权威视图） ================= -->
-      <div v-show="activeTab === 'process'" class="facility-detail__pane facility-detail__pane--fill">
-        <!--
-          ★ 面板只在首次切到本页签时创建 + open()（懒加载）：多数用户只看基本信息，
-            进详情就为 29 个环节打一次 /process/tree、拉一次环节状态字典属于白跑。
-        -->
-        <process-tree-panel
-          v-if="processMounted"
-          ref="processPanel"
-          @changed="handleProcessChanged"
-        />
-      </div>
-
-      <!-- ================= 附件（按材料类型分组的目录树） ================= -->
+      <!-- ================= 附件（材料类型目录树，可直接上传） ================= -->
       <div v-show="activeTab === 'files'" class="facility-detail__pane">
         <section class="facility-detail__block facility-detail__block--grow">
           <h4 class="facility-detail__block-title">
             配套附件
             <span class="facility-detail__block-sub">
               共 {{ attachmentTree.totalFiles || 0 }} 个 · {{ attachmentSizeText }}
-              · 按材料类型分组；上传/删除请到「配套附件管理」页签
+              · {{ attachmentGroups.length }} 类材料
+            </span>
+            <span class="facility-detail__block-ops">
+              <screen-button
+                size="sm"
+                type="primary"
+                icon="upload"
+                :disabled="!detail"
+                @click="handleUpload"
+              >上传附件</screen-button>
+              <screen-button
+                size="sm"
+                icon="reload"
+                :loading="attachmentLoading"
+                :disabled="!detail"
+                @click="loadAttachments(detail && detail.id)"
+              >刷新</screen-button>
             </span>
           </h4>
 
           <!--
             ★ 这里用目录树而不是平铺表格：详情页回答的是「这个项目的材料
               按类型齐不齐」，分组后一眼能看出缺哪类材料；平铺表格给不出这个结构。
-            ★ editable=false：详情页保持只读（上传/删除统一在附件管理页做），
-              避免详情弹窗与附件管理两处都能写、留痕口径不一致。
+            ★ 目录树里**材料清单的 13 类全列**（没有文件的那几类也列出 0 个）：
+              只列「已有文件」的类型，用户看不出缺哪类，也没法给空类型传第一份文件。
+            ★ editable：详情页可直接上传 / 删除（此前要求去「配套附件管理」页签做，
+              实测反馈「详情里的附件只能看不能传，还得跳页签」）。
+              写入仍走同一套 /attachment/save、/attachment/delete，
+              留痕口径与附件管理页完全一致，不存在两套写入口。
           -->
           <attachment-tree-view
-            :tree="attachmentTree"
+            :tree="attachmentTreeShown"
             :loading="attachmentLoading"
-            :editable="false"
+            editable
             empty-text="该配套项目还没有附件"
+            @upload="handleUploadToType"
             @preview="previewAttachment"
             @download="downloadAttachment"
+            @remove="handleRemoveAttachment"
           />
         </section>
       </div>
@@ -269,6 +275,7 @@
         </screen-data-table>
       </screen-modal>
       <attachment-preview-modal ref="previewModal" />
+      <attachment-upload-modal ref="uploadModal" @ok="handleAttachmentUploaded" />
     </div>
   </screen-modal>
 </template>
@@ -287,9 +294,15 @@ import {
 import { toast } from '@/components/screen/toast'
 import AttachmentTreeView from './AttachmentTreeView.vue'
 import AttachmentPreviewModal from './AttachmentPreviewModal.vue'
-import ProcessTreePanel from './ProcessTreePanel.vue'
+import AttachmentUploadModal from './AttachmentUploadModal.vue'
 import { queryFacilityAdminById } from '@/api/land/facilityAdmin'
-import { queryAttachmentTree, buildAttachmentDownloadUrl } from '@/api/land/attachment'
+import {
+  queryAttachmentTree,
+  queryAllowedAttachmentTypes,
+  deleteAttachment,
+  attachTypeOptionsOf,
+  buildAttachmentDownloadUrl
+} from '@/api/land/attachment'
 import { queryChangeHistory } from '@/api/land/dataRecycle'
 import {
   formatSize,
@@ -327,7 +340,7 @@ export default {
     ScreenPopconfirm,
     AttachmentTreeView,
     AttachmentPreviewModal,
-    ProcessTreePanel
+    AttachmentUploadModal
   },
   data () {
     return {
@@ -339,20 +352,19 @@ export default {
       detail: null,
       /** 附件树（按材料类型分组）：{ groups:[...], totalFiles, totalSize, typeCount } */
       attachmentTree: { groups: [] },
+      /** 本对象的附件树是否已经取回过一次（未取回前不补空类型，避免闪一屏「0 个」） */
+      attachmentLoaded: false,
+      /**
+       * 配套的材料类型清单（13 类，顺序即材料目录顺序）。
+       * 先用本地兜底清单，接口回来后以服务端为准（与上传弹窗同一套取法）。
+       */
+      attachmentTypeOptions: attachTypeOptionsOf('facility'),
       history: [],
       detailVisible: false,
-      /**
-       * 「配套流程」页签的面板是否已创建 / 是否已经载入过当前配套。
-       * 两个标志合起来实现懒加载 + 「同一配套只加载一次」：
-       *   processMounted 决定面板要不要挂出来，processLoaded 决定要不要再 open() 一次。
-       */
-      processMounted: false,
-      processLoaded: false,
       detailTitle: '字段变更明细',
       activeDetails: [],
       tabs: [
         { key: 'base', label: '基本信息' },
-        { key: 'process', label: '配套流程' },
         { key: 'files', label: '附件' },
         { key: 'history', label: '操作记录' }
       ],
@@ -466,16 +478,50 @@ export default {
     attachmentSizeText () {
       const total = Number(this.attachmentTree.totalSize || 0)
       return formatSize(total)
-    }
-  },
-  watch: {
+    },
     /**
-     * 切到「配套流程」页签时才挂面板并拉进度。
-     * ★ 懒加载的原因：多数用户只看基本信息，进详情就为主信息 + 附件 + 操作记录
-     *   再打一次进度接口（外加一次环节状态字典）属于白跑。
+     * 详情页的附件树分组 = **材料清单全 13 类** + 已有的文件分组。
+     *
+     * ★ 为什么要把「一个文件都没有的类型」也造出来：详情页要回答的是
+     *   「这个项目的材料齐不齐」。只列有文件的类型，用户既看不出缺哪类，
+     *   也没法给空类型传第一份文件（分组头就是上传入口）。
+     * ★ 清单之外的码值（迁移遗留的 99「其他（历史）」）追加在末尾：
+     *   不追加的话历史附件在详情里会凭空消失。
      */
-    activeTab (tab) {
-      if (tab === 'process') this.ensureProcessLoaded()
+    attachmentGroups () {
+      const groups = (this.attachmentTree && this.attachmentTree.groups) || []
+      const byCode = {}
+      groups.forEach((group) => {
+        if (group && group.fileType !== undefined && group.fileType !== null) {
+          byCode[String(group.fileType)] = group
+        }
+      })
+
+      const listed = this.attachmentTypeOptions.map((option) => {
+        const hit = byCode[String(option.value)]
+        if (hit) return hit
+        return {
+          key: `empty:${option.value}`,
+          fileType: option.value,
+          fileTypeName: option.text || option.label,
+          files: [],
+          fileCount: 0,
+          totalSize: 0
+        }
+      })
+
+      const listedCodes = {}
+      listed.forEach((group) => { listedCodes[String(group.fileType)] = true })
+      groups.forEach((group) => {
+        if (!listedCodes[String(group.fileType)]) listed.push(group)
+      })
+      return listed
+    },
+    /** 传给树的树：首屏加载完成前保持原样（否则会先闪一屏全是 0 个的目录） */
+    attachmentTreeShown () {
+      const tree = this.attachmentTree || { groups: [] }
+      if (!this.attachmentLoaded) return tree
+      return Object.assign({}, tree, { groups: this.attachmentGroups })
     }
   },
   methods: {
@@ -486,20 +532,18 @@ export default {
 
     /* ---------------- 对外入口 ---------------- */
 
-    open (record, tab) {
+    open (record) {
       if (!record || !record.id) {
         toast.warning('缺少配套项目主键，无法查看详情')
         return
       }
       this.visible = true
-      this.activeTab = tab || 'base'
+      this.activeTab = 'base'
       this.detail = null
       this.attachmentTree = { groups: [] }
+      this.attachmentLoaded = false
       this.history = []
       this.detailVisible = false
-      // 换一条配套：配套流程必须重新载入（面板实例可能还留上一条的树与待保存队列）
-      this.processMounted = false
-      this.processLoaded = false
       this.load(record.id)
     },
 
@@ -514,10 +558,9 @@ export default {
           }
           this.detail = res.result || {}
           // 附件与操作记录不阻塞主信息展示，并行拉取
+          this.loadAttachmentTypes()
           this.loadAttachments(this.detail.id)
           this.loadHistory(this.detail.id)
-          // 直接从「配套流程」页签打开时（open(record, 'process')）也要补一次载入
-          if (this.activeTab === 'process') this.ensureProcessLoaded()
         })
         .finally(() => {
           this.loading = false
@@ -531,6 +574,7 @@ export default {
      *   每个类型的小计与总数，不必再前端累加。
      */
     loadAttachments (bizId) {
+      if (!bizId) return
       this.attachmentLoading = true
       queryAttachmentTree('facility', bizId)
         .then((res) => {
@@ -545,6 +589,29 @@ export default {
         })
         .finally(() => {
           this.attachmentLoading = false
+          // 取过一次之后才补空类型：否则首屏会先闪一屏「13 类全是 0 个」
+          this.attachmentLoaded = true
+        })
+    },
+
+    /**
+     * 材料类型清单（13 类）。
+     * ★ 与上传弹窗同一个接口：两处各写一份清单，迟早出现「上传弹窗里有 13 类、
+     *   详情树里只有 12 类」这种最难解释的差一。
+     * ★ 接口不可用时保留 attachTypeOptionsOf 的兜底清单（与后端白名单逐字一致）。
+     */
+    loadAttachmentTypes () {
+      return queryAllowedAttachmentTypes('facility')
+        .then((res) => {
+          if (res && res.success && (res.result || []).length) {
+            this.attachmentTypeOptions = res.result.map((item) => ({
+              value: item.value,
+              text: item.text || item.label
+            }))
+          }
+        })
+        .catch(() => {
+          // 接口不可用：兜底清单已经在 data 里
         })
     },
 
@@ -555,8 +622,8 @@ export default {
      *   `/landAdmin/history`，只是后端顺手开了一个便捷入口，数据是同一张表）。
      * ★ `bizType=facility` 只返回**配套本体**的变更，不含该配套下各环节（bizType=process）
      *   与附件（bizType=attachment）的记录 —— 后端按 bizType 精确匹配。
-     *   所以想看某条环节的改动，要打开那一条环节的详情（ProcessItemModal 的操作记录入口）；
-     *   本页要的是「这条配套改过哪些字段」。
+     *   环节进度已于 2026-12-03 停用，那部分历史记录在库里仍在，但界面上不再有入口，
+     *   所以本页只回答「这条配套本体改过哪些字段」。
      */
     loadHistory (bizId) {
       this.historyLoading = true
@@ -578,34 +645,6 @@ export default {
 
     /* ---------------- 操作 ---------------- */
 
-    /** 标题栏的「配套流程」按钮 = 切到配套流程页签（本页签是懒加载的，走同一个入口） */
-    handleOpenProcess () {
-      if (!this.detail) return
-      this.activeTab = 'process'
-      this.ensureProcessLoaded()
-    },
-
-    /**
-     * 首次切到「配套流程」页签时挂下面板并载入当前配套。
-     * ★ 挂在 $nextTick 之后：面板由 v-if 创建，同一 tick 里拿不到 $refs。
-     * ★ 已经载入过就不再 open()：重复调用会把用户还没保存的改动清空
-     *   （open() 内部会重置 pending）。换配套时 open(record) 会把标志复位。
-     */
-    ensureProcessLoaded () {
-      if (!this.detail || this.processLoaded) return
-      this.processLoaded = true
-      this.processMounted = true
-      this.$nextTick(() => {
-        const panel = this.$refs.processPanel
-        if (panel && typeof panel.open === 'function') panel.open(this.detail)
-      })
-    },
-
-    /** 配套流程里的进度已落库：上抛给列表页刷新（整体完成度与逾期数都会变） */
-    handleProcessChanged () {
-      this.$emit('changed')
-    },
-
     downloadAttachment (row) {
       if (!row || !row.id) {
         toast.warning('该附件还没有落库，无法下载')
@@ -626,6 +665,70 @@ export default {
         return
       }
       this.$refs.previewModal.open(row)
+    },
+
+    /* ---------------- 上传 / 删除（详情页直接在材料目录里做） ---------------- */
+
+    /**
+     * 上传：归属已经定死在本条配套上，用户只需要选文件。
+     * ★ 复用附件管理页的同一个上传弹窗（多文件 / 文件夹 / 扩展名与大小校验
+     *   都只有那一套实现）；弹窗里同样按材料类型逐类上传。
+     */
+    handleUpload () {
+      const detail = this.detail || {}
+      if (!detail.id) return
+      this.$refs.uploadModal.open({
+        bizType: 'facility',
+        bizId: detail.id,
+        bizKey: detail.ptxmmc || detail.crzdbh,
+        bizName: detail.ptxmmc || detail.crzdbh
+      })
+    },
+
+    /** 上传到某个材料类型：类型由点的那一行定死，弹窗只展开这一类 */
+    handleUploadToType (group) {
+      const detail = this.detail || {}
+      if (!detail.id) return
+      this.$refs.uploadModal.open({
+        bizType: 'facility',
+        bizId: detail.id,
+        bizKey: detail.ptxmmc || detail.crzdbh,
+        bizName: detail.ptxmmc || detail.crzdbh,
+        fileType: (group && group.fileType) || ''
+      })
+    },
+
+    /** 上传弹窗关闭且有成功记录：重拉本对象的树（类型小计与总数都随行下发） */
+    handleAttachmentUploaded () {
+      this.loadAttachments(this.detail && this.detail.id)
+      // 列表页的「附件数」列要跟着变，否则用户回到列表看到旧数字
+      this.$emit('changed')
+    },
+
+    /**
+     * 删除附件。
+     * ★ 后端是逻辑删除 + 字段级留痕，但**没有**附件回收站（与配套/宗地的回收站不是一套），
+     *   删掉的文件在界面上找不回来 —— 所以这里必须确认一次。
+     *   （附件管理页的平铺表可以直接删，是因为那里有多选与更明确的上下文；
+     *    详情页一行一个「删除」，误点的代价更直接。）
+     */
+    handleRemoveAttachment (file) {
+      if (!file || !file.id) return
+      const name = file.fileName || '该附件'
+      if (!window.confirm(`确定删除「${name}」吗？删除后无法在界面上恢复。`)) return
+      deleteAttachment(file.id)
+        .then((res) => {
+          if (!res || !res.success) {
+            toast.error((res && res.message) || '删除失败')
+            return
+          }
+          toast.success(res.message || '已删除')
+          this.loadAttachments(this.detail && this.detail.id)
+          this.$emit('changed')
+        })
+        .catch(() => {
+          // 请求层已提示
+        })
     },
 
     handleHistoryRowClick (row) {
@@ -657,20 +760,13 @@ export default {
 
     /**
      * 关闭详情。
-     * ★ 配套流程的待保存改动只在内存里（要靠它自己的「整屏保存」落库），而面板跟着本
-     *   弹窗一起销毁 —— 关闭前必须问一句，否则用户改完几个环节一关就白填了。
-     *   这句确认原先在流程面板自己的关闭按钮上，面板内嵌后挪到了这里。
-     * ★ 本组件的 ScreenModal 因此刻意**不写 .sync**：Esc、右上角关闭、遮罩都走
-     *   这一个出口，确认框才有机会拦下来（写了 .sync 会被 update:visible 直接关掉）。
-     * @returns {boolean} 是否真的关掉了（false = 用户在未保存确认里点了取消）
+     * ★ 原「配套流程」页签有内存里的待保存改动，关闭前要拦一句；该页签 2026-12-03 下线后
+     *   这里已经没有未保存状态可拦（附件上传/删除是即时落库的），所以确认框一并删掉。
+     * ★ 本组件的 ScreenModal 仍刻意**不写 .sync**：Esc、右上角关闭、遮罩都走
+     *   这一个出口，将来再加「关闭前要拦一下」的能力时只要改这里。
+     * @returns {boolean} 是否真的关掉了（保留返回值：父面板的调用方按它决定是否继续）
      */
     handleClose () {
-      const panel = this.$refs.processPanel
-      const pending = panel && typeof panel.pendingCount === 'function' ? panel.pendingCount() : 0
-      if (pending) {
-        const confirmed = window.confirm(`配套流程还有 ${pending} 个环节的修改没有保存，确定关闭吗？`)
-        if (!confirmed) return false
-      }
       this.visible = false
       return true
     },
@@ -750,15 +846,6 @@ export default {
     min-height: 0;
     overflow-y: auto;
     .screen-scrollbar();
-
-    /*
-     * 「配套流程」页签：内容（29 环节树 / 平铺表）自己内部滚动。
-     * ★ 这里必须 overflow: hidden —— 页签容器若能滚，加上面板内部那一层就能滚，
-     *   用户会看到两条滚动条，且外层那条永远滚不到底（高度被内层算走了）。
-     */
-    &--fill {
-      overflow: hidden;
-    }
   }
 
   &__two-col {
@@ -899,6 +986,14 @@ export default {
     font-size: var(--screen-font-xs);
     font-weight: 400;
     color: var(--screen-text-mute);
+  }
+
+  /* 区块标题右侧的动作（上传 / 刷新）：靠布局贴在右沿，不再单起一行标题 */
+  &__block-ops {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--screen-space-2);
+    margin-left: auto;
   }
 
   &__num {

@@ -20,9 +20,9 @@
     ★ 「重新计算」是危险动作（会按当前库里的数据重算并增删预警行），
       所以走 ScreenPopconfirm 二次确认，而不是点一下就发请求。
   -->
-  <screen-panel class="warning-filter" title="查询条件">
+  <screen-panel class="warning-filter" title="查询条件" scrollable>
     <div class="warning-filter__grid">
-      <screen-field label="预警分类" :label-width="104" html-for="wq-yj-type">
+      <screen-field label="预警分类" stacked html-for="wq-yj-type">
         <screen-select
           id="wq-yj-type"
           v-model="conditions.yjType"
@@ -33,7 +33,7 @@
         />
       </screen-field>
 
-      <screen-field label="预警等级" :label-width="104" html-for="wq-level">
+      <screen-field label="预警等级" stacked html-for="wq-level">
         <screen-select
           id="wq-level"
           v-model="conditions.levelId"
@@ -44,7 +44,7 @@
         />
       </screen-field>
 
-      <screen-field label="行政区划" :label-width="104" html-for="wq-xzqh">
+      <screen-field label="行政区划" stacked html-for="wq-xzqh">
         <screen-input
           id="wq-xzqh"
           v-model="conditions.xzqh"
@@ -54,7 +54,7 @@
         />
       </screen-field>
 
-      <screen-field label="地块名称" :label-width="104" html-for="wq-dkmc">
+      <screen-field label="地块名称" stacked html-for="wq-dkmc">
         <screen-input
           id="wq-dkmc"
           v-model="conditions.dkmc"
@@ -64,7 +64,7 @@
         />
       </screen-field>
 
-      <screen-field label="配套项目名称" :label-width="104" html-for="wq-ptxmmc">
+      <screen-field label="配套项目名称" stacked html-for="wq-ptxmmc">
         <screen-input
           id="wq-ptxmmc"
           v-model="conditions.ptxmmc"
@@ -74,7 +74,7 @@
         />
       </screen-field>
 
-      <screen-field label="宗地编号" :label-width="104" html-for="wq-crzdbh">
+      <screen-field label="宗地编号" stacked html-for="wq-crzdbh">
         <screen-input
           id="wq-crzdbh"
           v-model="conditions.crzdbh"
@@ -84,7 +84,7 @@
         />
       </screen-field>
 
-      <screen-field label="关键词" :label-width="104" html-for="wq-keyword">
+      <screen-field label="关键词" stacked html-for="wq-keyword">
         <screen-input
           id="wq-keyword"
           v-model="conditions.keyword"
@@ -114,13 +114,15 @@
           <screen-button size="sm" icon="reload" :loading="recalcLoading">重新计算</screen-button>
         </screen-popconfirm>
 
-        <screen-button size="sm" icon="download" :disabled="exportDisabled" @click="handleExport">
+        <screen-button
+          size="sm"
+          icon="download"
+          :disabled="exportDisabled"
+          title="预警值 = 实际历时 ÷ 标准历时；逾期天数按工作日计（含头不含尾）"
+          @click="handleExport"
+        >
           导出 Excel
         </screen-button>
-
-        <span class="warning-filter__tip">
-          预警值 = 实际历时 ÷ 标准历时；逾期天数按工作日计（含头不含尾）
-        </span>
       </div>
     </template>
   </screen-panel>
@@ -224,27 +226,25 @@ export default {
 @import '~@/components/screen/styles/screen-mixins.less';
 
 .warning-filter {
-  /* 条件区用 4 列网格：7 个条件正好两行，屏幕窄时退成 3 列（与查询统计页同一档位） */
+  /*
+   * 条件区两列（窄抽屉退回一列）：7 个条件单列排不满半屏就滚，用户会以为
+   * 「条件丢了」。字段本身仍用 stacked（标签在控件上方），178 宽一列放得下。
+   */
   &__grid {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 10px 16px;
-
-    @media (max-width: 1600px) {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
+    grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+    gap: 8px 12px;
   }
 
+  /* 四个动作排 2×2（400 宽抽屉里一行放不下），口径同 StatQueryView */
   &__actions {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
 
-  &__tip {
-    margin-left: auto;
-    font-size: var(--screen-font-xs);
-    color: var(--screen-text-mute);
+    > * {
+      width: 100%;
+    }
   }
 }
 </style>

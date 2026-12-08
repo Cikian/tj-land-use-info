@@ -82,6 +82,38 @@
         </dependency>
 
         <!--
+          压缩包解压（附件 / 档案上传 zip、7z、rar 后按分类展开）：见
+          {@code land/common/util/ArchiveExtractSupport}。
+
+          ★ 为什么是这三个而不是一个「全能」库：
+            · zip  → JDK 自带的 java.util.zip，不需要任何依赖；
+            · 7z   → commons-compress 的 SevenZFile，但 LZMA2 解码要靠 xz，
+                     缺 xz 时 SevenZFile 会直接抛「不支持的编码方式」；
+            · rar  → 纯 Java 只有 junrar（RAR4 为止），**不支持 RAR5**。
+          ★ commons-compress 原本就由 poi-ooxml 传递引入（1.19，compile 作用域），
+            这里显式声明同版本：直接依赖不能指望别人的传递依赖，
+            且将来 POI 升级时版本变化会被这里挡住（解压行为已按 1.19 的 API 写）。
+          ★ RAR5 的处理口径（2026-12-03 与业务确认）：**不影响上传**，
+            zip/rar/7z 一律允许按普通文件上传；只有「勾选解压」时才会提示
+            「该 RAR 是 RAR5 格式，当前仅支持 RAR4，可改用 zip/7z」。
+        -->
+        <dependency>
+            <groupId>org.apache.commons</groupId>
+            <artifactId>commons-compress</artifactId>
+            <version>1.19</version>
+        </dependency>
+        <dependency>
+            <groupId>org.tukaani</groupId>
+            <artifactId>xz</artifactId>
+            <version>1.9</version>
+        </dependency>
+        <dependency>
+            <groupId>com.github.junrar</groupId>
+            <artifactId>junrar</artifactId>
+            <version>7.5.5</version>
+        </dependency>
+
+        <!--
           GeoTools：spatial 域 SHP 上传入库的 GeoTools 引擎（信创推荐，纯 Java）。
           ★ 版本必须 28.x：29.0+ 起 GeoTools 改为 Java 11 编译（class 55.0），
             本项目是 Java 8（52.0），只能用 28.x（28.2 是 Java 8 稳定版）。

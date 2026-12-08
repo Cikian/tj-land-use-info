@@ -43,14 +43,17 @@ DELETE FROM `sys_dict`      WHERE `id` LIKE '3ed9e0a11ed9e0a11ed9e0a11ed9e2%';
 
 -- ---------------------------------------------------------------------------
 -- 第 3 段（默认注释）：物理删除全部档案记录
+--   ★ 2026-11-30 起还有一张关联表，删除顺序必须先子后父（先 link 再 archive）
 -- ---------------------------------------------------------------------------
+-- DELETE FROM `t_completion_archive_link`;
 -- DELETE FROM `t_completion_archive`;
 
 -- ---------------------------------------------------------------------------
 -- 第 4 段（默认注释）：DROP 表
 --   ★ 这会连录入的历史档案一起删掉，且不可恢复，请先备份：
---     mysqldump -h49.232.252.56 -uroot -p tj-jyxyd t_completion_archive > completion_archive_backup.sql
+--     mysqldump -h49.232.252.56 -uroot -p tj-jyxyd t_completion_archive t_completion_archive_link > completion_archive_backup.sql
 -- ---------------------------------------------------------------------------
+-- DROP TABLE IF EXISTS `t_completion_archive_link`;
 -- DROP TABLE IF EXISTS `t_completion_archive`;
 
 -- ---------------------------------------------------------------------------

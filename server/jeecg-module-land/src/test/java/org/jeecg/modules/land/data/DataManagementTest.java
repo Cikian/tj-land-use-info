@@ -3,6 +3,8 @@ package org.jeecg.modules.land.data;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import org.jeecg.common.exception.JeecgBootException;
 import org.jeecg.modules.land.LandIntegrationTestBase;
+import org.jeecg.modules.land.data.attachment.entity.LandAttachment;
+import org.jeecg.modules.land.data.attachment.mapper.LandAttachmentMapper;
 import org.jeecg.modules.land.data.dto.FacilityQueryDTO;
 import org.jeecg.modules.land.data.dto.FacilitySaveDTO;
 import org.jeecg.modules.land.data.dto.LandAdminQueryDTO;
@@ -87,6 +89,10 @@ public class DataManagementTest extends LandIntegrationTestBase {
 
     @Autowired
     private WorkdayCalculator workdayCalculator;
+
+    /** 只用来直接落一条附件行（列表「附件数」列的聚合断言需要真实行） */
+    @Autowired
+    private LandAttachmentMapper attachmentMapper;
 
     // ==================================================================
     // 一、29 环节配置（数据迁移正确性）
@@ -1025,6 +1031,71 @@ public class DataManagementTest extends LandIntegrationTestBase {
         // 只要求不抛异常且能正常返回（白名单生效的证据是 SQL 没有语法错误）
         IPage<Land> page = landAdminService.queryPage(query);
         assertNotNull(page);
+    }
+
+    /**
+     * 列表页的三个聚合列（配套数 / 附件数 / 变更次数）必须由后端算好返回。
+     *
+     * <p>★ 为什么这条要卡：这三个数都不在 {@code t_land} 里，靠「当前页三次分组查询」
+     * 现算（{@code LandAdminServiceImpl#fillListCounts}）。漏掉任何一处聚合，
+     * 大屏数据管理页就是一片「—」（2026-11-30 用户报的正是这个现象）。
+     *
+     * <p>断言同时卡住三种容易搞错的语义：
+     * <ul>
+     *   <li>配套按 <b>crzdbh</b> 关联（不是宗地主键）→ 有配套那条必须是 1；</li>
+     *   <li>没有配套时必须是 <b>0 而不是 null</b>：「确实没有」与「没统计到」前端要分开显示；</li>
+     *   <li>新增即留痕、附件插一条就是 1 —— 证明聚合查询真的查到了对应的表。</li>
+     * </ul>
+     */
+    @Test
+    public void landPageFillsFacilityAttachmentAndChangeCounts() {
+        String withFacility = uniqueNo("cnt-hasf");
+        String withoutFacility = uniqueNo("cnt-nof");
+        String withId = landAdminService.createLand(buildLand(withFacility, "计数-有配套地"), null);
+        landAdminService.createLand(buildLand(withoutFacility, "计数-无配套地"), null);
+        facilityAdminService.createFacility(buildFacility(withFacility, "计数-某配套"), null);
+        // 直接落一条附件（跳过上传流程：这里验的是聚合，不是文件存储）
+        attachmentMapper.insert(new LandAttachment()
+                .setBizType(LandAttachment.BIZ_LAND)
+                .setBizId(withId)
+                .setBizKey(storedCode(withFacility))
+                .setFileType("01")
+                .setFileName("计数测试附件.pdf")
+                .setStorePath("/upload/test/count-only.pdf"));
+
+        LandAdminQueryDTO query = new LandAdminQueryDTO();
+        query.setCrzdbh(TEST_PREFIX + "cnt-");
+        query.setPageSize(50);
+        IPage<Land> page = landAdminService.queryPage(query);
+
+        Land has = null;
+        Land none = null;
+        for (Land row : page.getRecords()) {
+            if (storedCode(withFacility).equals(row.getCrzdbh())) {
+                has = row;
+            } else if (storedCode(withoutFacility).equals(row.getCrzdbh())) {
+                none = row;
+            }
+        }
+        assertNotNull(has, "列表里应能查到有配套的那条宗地");
+        assertNotNull(none, "列表里应能查到没配套的那条宗地");
+
+        assertEquals(Integer.valueOf(1), has.getFacilityCount(), "配套数应按 crzdbh 关联算出 1");
+        assertEquals(Integer.valueOf(1), has.getAttachmentCount(), "附件数应为 1（刚插的那条）");
+        assertNotNull(has.getChangeCount(), "变更次数不能为 null（null 会让前端又显示「—」）");
+        assertTrue(has.getChangeCount() >= 1, "新增必然留一条操作记录，变更次数应 ≥1：" + has.getChangeCount());
+
+        assertEquals(Integer.valueOf(0), none.getFacilityCount(), "没配套的宗地要返回 0 而不是 null");
+        assertEquals(Integer.valueOf(0), none.getAttachmentCount(), "没附件的宗地要返回 0 而不是 null");
+        // 变更次数最少是 1：新增本身就留一条「新增」履历，所以这里不能断言 0
+        // （「0 vs null」的两种语义已由上面配套数 / 附件数两条卡住）
+        assertEquals(Integer.valueOf(1), none.getChangeCount(),
+                "只新增过的宗地应有 1 条变更记录：" + none.getChangeCount());
+
+        // 详情接口同样带这三个聚合值（详情弹窗的角标用得上，且接口注释是这么承诺的）
+        Land detail = landAdminService.queryDetail(withId);
+        assertEquals(Integer.valueOf(1), detail.getFacilityCount(), "详情也要带配套数");
+        assertEquals(Integer.valueOf(1), detail.getAttachmentCount(), "详情也要带附件数");
     }
 
     // ==================================================================

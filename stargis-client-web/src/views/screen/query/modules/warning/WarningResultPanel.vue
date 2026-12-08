@@ -17,7 +17,7 @@
     ★ 列定义写在 computed 里而不是 data：formatter 是函数，放 data 会被 Vue 变成响应式，
       表格每行每次渲染都要多一层依赖收集，行数多了会拖慢翻页。
   -->
-  <screen-panel class="warning-result" title="预警信息" scrollable>
+  <screen-panel class="warning-result" title="" :variant="plain ? 'plain' : 'default'" :bar="!plain" scrollable>
     <template #extra>
       <span class="warning-result__total">共 <b>{{ total }}</b> 条</span>
       <screen-button size="sm" icon="reload" :loading="loading" @click="$emit('refresh')">
@@ -69,6 +69,8 @@ export default {
   props: {
     /** 当前页预警行（WarningVO[]） */
     rows: { type: Array, default: () => [] },
+    /** 去掉自己的玻璃底与描边：结果表装在底部抽屉里，抽屉已有一张底图（同 QueryResultPanel） */
+    plain: { type: Boolean, default: false },
     total: { type: Number, default: 0 },
     loading: { type: Boolean, default: false },
     pageNo: { type: Number, default: 1 },
@@ -117,6 +119,17 @@ export default {
 @import './level-tones.less';
 
 .warning-result {
+  /*
+   * 铺满底抽屉的槽位（QuerySplitLayout 的 `#result` → `.query-split__dock-slot`）。
+   * 与 QueryResultPanel 的 `.query-result` 同一处理，理由见那边的长注释：
+   * 布局组件选不中插槽内容，必须由面板自己的根节点声明尺寸，
+   * 否则表格撑成内容高度、分页条被抽屉裁在可视区外（「不能滚动、翻不了页」）。
+   */
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  min-height: 0;
+
   &__total {
     font-size: var(--screen-font-sm);
     color: var(--screen-text-sub);

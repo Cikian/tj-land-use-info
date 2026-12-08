@@ -5,6 +5,7 @@
  * 并且都能像首页左右面板那样折叠隐藏。首页 / 地图管理 / 配套分析管理
  * 三块面板各自是独立组件；数据管理页的左二级导航 / 右检索列 / 底部列表
  * 是页面内部的三块，也接进同一份状态，避免再写一套存储与上下限。
+ * 查询统计页（2026-12）同一套：左二级导航 / 右检索条件+分析结果 / 底部结果表。
  *
  * 为什么状态放在组件外（模块级）：
  *   1. 页面组件是 v-if 切换的（views/screen/index.vue 里整页模块一换就销毁），
@@ -76,6 +77,22 @@ const PAGE_DEFAULTS = {
     left: { size: 200, min: 160, max: 340, collapsed: false },
     right: { size: 200, min: 160, max: 340, collapsed: false },
     bottom: { size: 360, min: 200, max: 936, collapsed: false }
+  },
+  /**
+   * 查询统计页（2026-12-01 追加）：左二级导航 / 右检索条件+分析结果 / 底部结果表。
+   * 与数据管理页同构（三块都在页面内部），差别是右列不是「检索列」而是
+   * 一整个条件面板，所以默认宽一点：
+   *   · right 400 = 与首页 / 地图管理 / 配套分析管理的右面板同一档设计宽度，
+   *     条件字段竖排后控件才有地方放；320 是再窄标签就要换行的下限，
+   *     620 是「再宽不如把面板收起来」的上限；
+   *   · bottom 300 = 结果表默认高度。★ 比数据管理列表的 360 矮 60：右抽屉要装
+   *     「条件 + 分析结果」两块，底抽屉多占 60 就意味着条件区少显示一整个字段
+   *     （2026-12-01 用户实测「筛选条件只剩一个」）。拖高是随时的事，装不下不是。
+   */
+  query: {
+    left: { size: 200, min: 160, max: 340, collapsed: false },
+    right: { size: 400, min: 320, max: 620, collapsed: false },
+    bottom: { size: 300, min: 240, max: 780, collapsed: false }
   }
 }
 
@@ -157,7 +174,7 @@ function normalizeSide (saved, defaults) {
  *   layout.toggle(side)              折叠 / 展开
  *   layout.reset()                   恢复设计稿默认（调试 / 以后可挂到界面）
  *
- * @param {'home'|'map'|'analysis'} page 页面 key（也是存储里的一级键）
+ * @param {'home'|'map'|'analysis'|'data'|'query'} page 页面 key（也是存储里的一级键）
  */
 export function usePanelLayout (page) {
   if (store.pages[page]) return store.pages[page]

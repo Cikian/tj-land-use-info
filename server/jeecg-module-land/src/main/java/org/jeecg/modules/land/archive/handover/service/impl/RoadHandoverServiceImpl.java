@@ -444,7 +444,11 @@ public class RoadHandoverServiceImpl extends ServiceImpl<RoadHandoverMapper, Roa
         if (facilityId == null && crzdbh == null) {
             return new ArrayList<>();
         }
-        List<RelatedArchiveVO> archives = baseMapper.selectRelatedArchives(facilityId, crzdbh, limit);
+        // ★ limit <= 0（详情接口传的 0 = 不限量）必须翻成 null：Mapper 里只有 null 才不拼 LIMIT。
+        //   直接把 0 传下去会拼出 `LIMIT 0` —— SQL 合法但一行都不返回，
+        //   于是移交详情的「关联档案」恒为空（与台账模块同一个坑，见 RoadAcceptanceLedgerServiceImpl）。
+        Integer size = limit != null && limit > 0 ? limit : null;
+        List<RelatedArchiveVO> archives = baseMapper.selectRelatedArchives(facilityId, crzdbh, size);
         return archives == null ? new ArrayList<>() : archives;
     }
 

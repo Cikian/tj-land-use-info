@@ -50,6 +50,24 @@
         @uploading-change="uploading = $event"
       />
 
+      <!--
+        ★ 压缩包解压开关：默认**关**（需求口径「解压与否在上传时可选，默认不解压」）。
+          勾上后传 zip / rar / 7z 会把包里的文件逐个展开成卷内文件（都先挂默认类别，
+          每行仍可单独改类别）；压缩包本身不留，解压失败时才按普通文件保留。
+      -->
+      <label
+        class="archive-files__unzip"
+        :title="'勾选后，上传 zip / rar / 7z 会解压成多个卷内文件；不勾选则按普通文件保存'"
+      >
+        <input
+          v-model="unzipArchive"
+          class="archive-files__unzip-check"
+          type="checkbox"
+          :disabled="uploading"
+        />
+        解压压缩包
+      </label>
+
       <span class="archive-files__hint">
         支持 {{ ALLOWED_EXT_TEXT }}，单文件不超过 {{ MAX_SIZE_MB }}MB
       </span>
@@ -150,6 +168,7 @@ import {
 import { toast } from '@/components/screen/toast'
 import { JEECG_ACCESS_TOKEN } from '@/store/mutation-types'
 import { archiveUrl, buildJavaDownloadUrl, queryArchiveFilePreview } from '@/api/land/archive'
+import { extractArchive, isArchiveFile, describeSkipped } from '@/api/land/archiveExtract'
 import { javaUploadUrl, getJavaFileAccessHttpUrl } from '@/api/manageJava'
 import CategoryPicker from './CategoryPicker.vue'
 import FilePreviewModal from '@/views/screen/file-preview/FilePreviewModal.vue'
@@ -180,6 +199,8 @@ export default {
       ALLOWED_EXT_TEXT,
       MAX_SIZE_MB,
       uploading: false,
+      /** 上传压缩包时是否解压（默认关；勾上后 zip/rar/7z 会展开成多个卷内文件） */
+      unzipArchive: false,
       /** 批量上传时给新文件用的默认类别 */
       defaultCategoryId: '',
       /**
@@ -235,23 +256,12 @@ export default {
         toast.error(`文件「${name}」上传成功但没有返回存储路径，请检查上传接口`)
         return
       }
-      const next = (this.value || []).concat([
-        {
-          id: null,
-          categoryId: this.defaultCategoryId || '',
-          categoryName: '',
-          fileName: name,
-          fileTitle: stripExt(name),
-          fileExt: resolveExt(name),
-          fileSize: file && file.size ? file.size : 0,
-          fileMd5: null,
-          storeType: 'local',
-          storePath,
-          status: '已归档',
-          sortNo: (this.value || []).length + 1,
-        },
-      ])
-      this.$emit('input', next)
+      // ★ 勾了解压且是压缩包：走「解压成多个卷内文件」，压缩包本身不加入列表
+      if (this.unzipArchive && isArchiveFile(name)) {
+        this.extractUploaded(file, name, storePath)
+        return
+      }
+      this.appendRows([this.buildFileRow(name, file && file.size, storePath)])
       if (!this.defaultCategoryId) {
         toast.warning('文件已上传，请为它选择档案类别')
       }
@@ -261,6 +271,66 @@ export default {
     },
     handleUploadReject (reason) {
       toast.warning(reason || '文件不符合上传要求')
+    },
+
+    /**
+     * 把一个**已上传**的压缩包解压成多个卷内文件。
+     *
+     * <p>业务口径（2026-12-03 确认）：解压成功后不留压缩包；解压失败或一个文件都没解出来时，
+     * 压缩包按普通文件保留 —— 不能让用户选中的文件消失。
+     *
+     * @param {File} file        浏览器里的原始压缩包（取字节数兜底）
+     * @param {string} name      原始文件名
+     * @param {string} storePath 压缩包的相对存储路径
+     */
+    extractUploaded (file, name, storePath) {
+      extractArchive(storePath, name).then((res) => {
+        const payload = (res && res.success && res.result) || {}
+        const items = payload.files || []
+        if (!items.length) {
+          // 空包 / 全被白名单挡掉 / 接口返回失败：交给 catch 走「保留压缩包」
+          throw new Error((res && res.message) || '压缩包内没有可解压的文件')
+        }
+        this.appendRows(items.map((item) => this.buildFileRow(item.fileName, item.fileSize, item.storePath)))
+        toast.success(`「${name}」已解出 ${items.length} 个文件`)
+        const skippedText = describeSkipped(payload.skipped)
+        if (skippedText) {
+          toast.warning(skippedText)
+        }
+        if (!this.defaultCategoryId) {
+          toast.warning('解出的文件已上传，请为它们选择档案类别')
+        }
+      }).catch((e) => {
+        const reason = (e && e.message) || '解压失败'
+        this.appendRows([this.buildFileRow(name, file && file.size, storePath)])
+        toast.warning(`「${name}」未解压（${reason}），已按普通文件保存`)
+      })
+    },
+
+    /** 一条卷内文件记录（单独上传与解压出来的文件共用同一套字段） */
+    buildFileRow (fileName, fileSize, storePath) {
+      return {
+        id: null,
+        categoryId: this.defaultCategoryId || '',
+        categoryName: '',
+        fileName,
+        fileTitle: stripExt(fileName),
+        fileExt: resolveExt(fileName),
+        fileSize: fileSize || 0,
+        fileMd5: null,
+        storeType: 'local',
+        storePath,
+        status: '已归档',
+        sortNo: (this.value || []).length + 1
+      }
+    },
+
+    /** 一次追加多条（解压时一批几十个，逐条 emit 会让父弹窗重渲染几十次） */
+    appendRows (rows) {
+      if (!rows || !rows.length) {
+        return
+      }
+      this.$emit('input', (this.value || []).concat(rows))
     },
 
     /* ---------------- 列表操作 ---------------- */
@@ -401,6 +471,30 @@ export default {
   &__hint {
     font-size: var(--screen-font-xs);
     color: var(--screen-text-mute);
+  }
+
+  /*
+   * 解压开关：工具条内与上传按钮并排。
+   * ★ 原生 checkbox + accent-color：大屏组件库没有 Checkbox，自绘会与其它控件的
+   *   焦点环、深浅色口径不一致（大屏其它弹窗的勾选项也是这么做的）。
+   */
+  &__unzip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--screen-font-xs);
+    color: var(--screen-text-sub);
+    white-space: nowrap;
+    cursor: pointer;
+    .screen-focus-ring();
+  }
+
+  &__unzip-check {
+    width: 13px;
+    height: 13px;
+    margin: 0;
+    accent-color: var(--screen-accent);
+    cursor: pointer;
   }
 
   // 表格自身限高（max-height 属性）后内部滚动，这里不用再设高度

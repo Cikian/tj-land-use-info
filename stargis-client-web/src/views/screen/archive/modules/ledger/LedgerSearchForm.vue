@@ -148,6 +148,19 @@
           />
         </screen-field>
 
+        <!--
+          ★ 状态与资料矛盾（整改 1118 P1-06）：行内黄色小字只认当前页，
+            这里把同一套判定交给后端，筛出来的是全库口径。
+        -->
+        <screen-field label="状态资料矛盾" label-width="84px">
+          <screen-select
+            v-model="query.materialConflict"
+            :options="conflictOptions"
+            placeholder="不限"
+            aria-label="状态与资料矛盾"
+          />
+        </screen-field>
+
         <screen-field label="验收日期" label-width="84px">
           <screen-date-input
             v-model="acceptanceRange"
@@ -213,6 +226,7 @@ import {
   GNQ_OPTIONS,
   LEDGER_STATUS,
   MATERIAL_COMPLETENESS_OPTIONS,
+  MATERIAL_CONFLICT_OPTIONS,
   MATERIAL_TOTAL,
   PTSSLB_OPTIONS,
   LEDGER_MATERIALS_FALLBACK,
@@ -258,6 +272,11 @@ function buildEmptyQuery () {
     missingMaterial: '',
     /** 前端语义字段（full / partial / empty），提交前翻成资料数区间 */
     materialCompleteness: '',
+    /**
+     * 状态与资料矛盾的口径（handover / acceptance），原样提交给后端。
+     * 与「缺少某类资料」是两回事：那个按单类资料筛，这个按「状态与凭证是否自相矛盾」筛。
+     */
+    materialConflict: '',
     beginMaterialCount: '',
     endMaterialCount: '',
     beginAcceptanceDate: '',
@@ -300,7 +319,8 @@ export default {
       resultOptions: toOptions(ACCEPTANCE_RESULTS),
       gnqOptions: toOptions(GNQ_OPTIONS),
       ptsslbOptions: toOptions(PTSSLB_OPTIONS),
-      completenessOptions: MATERIAL_COMPLETENESS_OPTIONS
+      completenessOptions: MATERIAL_COMPLETENESS_OPTIONS,
+      conflictOptions: MATERIAL_CONFLICT_OPTIONS
     }
   },
   computed: {

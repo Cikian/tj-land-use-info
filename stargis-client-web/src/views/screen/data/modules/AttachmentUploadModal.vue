@@ -76,6 +76,7 @@
               :disabled="!processLandId && !processFacilityId"
               :searchable="true"
               placeholder="请选择配套项目"
+              :empty-text="facilityEmptyText"
               aria-label="环节所属配套"
               @change="handleProcessFacilityChange"
             />
@@ -90,18 +91,41 @@
               :searchable="true"
               :filter-local="form.bizType === 'process'"
               :placeholder="objectPlaceholder"
-              :empty-text="objectSearching ? '查询中…' : '没有匹配的记录'"
+              :empty-text="objectEmptyText"
               aria-label="所属对象"
               @search="handleObjectSearch"
               @change="handleObjectChange"
             />
-            <!-- 已带出归属、但下拉候选里还没有这条记录时（从别的页面跳进来），
-                 把名称显示出来，用户才知道这些附件会挂到哪里去 -->
-            <p v-if="pickedName && !objectOptionShowsPicked" class="attachment-upload__picked">
-              已选择：<b>{{ pickedName }}</b>
-            </p>
+            <!--
+              ★ 必须走 message 插槽（渲染在控件**下方**），不能直接写默认插槽：
+                默认插槽在 ScreenField 的 `__control` 里，那是个横向 flex ——
+                塞一段文字进去会和下拉并排，把下拉压成一条缝（真机截图就是这个）。
+            -->
+            <template #message>
+              <!-- 已带出归属、但下拉候选里还没有这条记录时（从别的页面跳进来），
+                   把名称显示出来，用户才知道这些附件会挂到哪里去 -->
+              <p v-if="pickedName && !objectOptionShowsPicked" class="attachment-upload__picked">
+                已选择：<b>{{ pickedName }}</b>
+              </p>
+            </template>
           </screen-field>
         </div>
+
+        <!--
+          环节候选全部不可选时的唯一出路说明。
+          ★ 为什么放在网格**之外**：它解释的是「这一整段归属为什么走不通」，不是某一个
+            字段的提示；放进两列网格的某个格子里会被压成三行小字，还挤掉同行下拉的宽度。
+            占满整行才是它该有的位置（一行说完，不改变任何控件的宽度）。
+          ★ 为什么顺带提「先传到配套项目下」：两套材料类型完全一样（都是那 13 类），
+            配套层级随时可传，是旧系统一直以来的做法（见 @/api/land/attachment 的说明）。
+        -->
+        <p v-if="processAllUnregistered" class="attachment-upload__notice">
+          <screen-icon name="alert-triangle" :size="14" class="attachment-upload__notice-icon" />
+          <span>该配套还没录入环节进度 —— 可先传到「配套项目」下（材料类型相同），或先录入进度</span>
+          <button type="button" class="attachment-upload__inline-action" @click="switchToFacilityUpload">
+            改传到该配套项目
+          </button>
+        </p>
       </section>
 
       <!-- ============ 第二段：材料类型目录树 ============ -->
@@ -114,6 +138,24 @@
           <span class="attachment-upload__tree-hint">
             {{ treeHint }}
           </span>
+          <!--
+            ★ 压缩包解压开关：默认**关**（需求口径「解压与否在上传时可选，默认不解压」）。
+              勾上后上传 zip / rar / 7z 会把包里的文件摊到所点的那个材料类型下；
+              压缩包本身不留（解压失败或一个文件都没解出来时才按普通文件保留）。
+          -->
+          <label
+            class="attachment-upload__unzip"
+            :title="'勾选后，上传 zip / rar / 7z 会解压到所点的材料类型下；不勾选则按普通文件保存'"
+          >
+            <input
+              type="checkbox"
+              class="attachment-upload__unzip-check"
+              :checked="unzipArchive"
+              :disabled="busy"
+              @change="handleUnzipChange"
+            />
+            解压压缩包
+          </label>
         </div>
 
         <!-- 未选归属对象：树没有主体，明确告诉他先选 -->
@@ -259,8 +301,7 @@
 
       <footer class="attachment-upload__foot">
         <span class="attachment-upload__foot-hint">
-          「选择文件」可多选、不会有浏览器弹窗；「选择文件夹」会先被浏览器确认一次
-          （浏览器行为，无法关闭），选中的文件夹内部文件会转到对应材料类型下
+
         </span>
         <screen-button type="primary" @click="handleClose">
           {{ doneCount ? '完成' : '关闭' }}
@@ -347,6 +388,7 @@ import {
   attachmentUploadHeaders,
   ATTACHMENT_BIZ_TYPES
 } from '@/api/land/attachment'
+import { extractArchive, isArchiveFile, describeSkipped } from '@/api/land/archiveExtract'
 import { buildBizPath, formatSize, dictToOptions, resolveExt } from '../constants'
 
 /**
@@ -437,6 +479,16 @@ export default {
       processFacilityId: '',
       landOptions: [],
       facilityOptions: [],
+      /** 配套候选是否在请求中（决定「所属配套」下拉里显示「查询中…」还是「该宗地还没有配套项目」） */
+      facilitySearching: false,
+      /**
+       * 级联候选的请求序号（键 → 最新一次请求的序号）。
+       * ★ 为什么需要：宗地 → 配套 → 环节 每一跳都是「清空 + 异步拉」，
+       *   用户连点两个宗地时，前一个请求的响应可能后到，把后一个宗地的配套
+       *   覆盖掉 —— 现象正是「有时候选了宗地，配套下拉却是空的（或不是这宗地的配套）」。
+       *   有了序号，只有**最后一次**请求的响应会被采纳（见 beginRequest / isLatest）。
+       */
+      requestSeq: {},
       /** 当前归属对象的显示名称 */
       pickedName: '',
       /** 材料类型目录树：{ groups:[...], totalFiles, totalSize, typeCount } */
@@ -448,6 +500,11 @@ export default {
       typeOptions: fallbackTypesOf('facility'),
       /** 当前正在上传的材料类型码（'' = 没有在上传） */
       uploadingType: '',
+      /**
+       * 上传压缩包时是否解压（默认关 —— 需求口径「可选，默认不解压」）。
+       * 勾上后 zip / rar / 7z 会被摊成单个文件挂到所点的材料类型下。
+       */
+      unzipArchive: false,
       /** 已点开选择器但尚未开始上传的目标类型；取消选择时只清它，不进入 busy */
       pendingType: '',
       /** 整批进度 0-100（由 ScreenUpload 的 progress 事件给出） */
@@ -458,6 +515,15 @@ export default {
       rejected: [],
       /** 展开的材料类型 key 集合（收起的在里面） */
       collapsed: [],
+      /**
+       * 本次上传要聚焦的材料类型码（来自 open 的 preset.fileType，空 = 不聚焦）。
+       * ★ 「上传到该类型」的入口（附件树分组头）已经把类型定死了，弹窗里再让用户
+       *   在 13 个类型里找一遍，等于把刚做完的选择又作废一次。聚焦的做法是
+       *   **收起其它类型**，只留目标类型展开 —— 不额外加任何说明文字。
+       */
+      focusFileType: '',
+      /** 聚焦是否已经应用过（只应用一次：之后用户自己展开/收起不再被抢） */
+      focusApplied: false,
       /** 本次会话刚上传成功的（按材料类型分组），用于即时反馈 */
       justUploaded: {},
       /** 本次会话刚上传成功的附件 id（用于在服务端返回的记录上标「刚刚上传」） */
@@ -542,6 +608,38 @@ export default {
     objectOptionShowsPicked () {
       if (!this.form.bizId) return false
       return this.objectOptions.some(item => item.value === this.form.bizId)
+    },
+    /**
+     * 「所属配套」下拉的空态文案。
+     * ★ 空下拉不给理由，用户只会以为「系统坏了」：宗地没有配套、正在查、
+     *   还没选宗地，三种情况的下一步完全不同，必须分开说。
+     */
+    facilityEmptyText () {
+      if (this.facilitySearching) return '查询中…'
+      if (!this.processLandId) return '请先选择所属宗地'
+      return '该宗地还没有配套项目（到「配套地块数据录入」新增后再回来）'
+    },
+    /** 「所属环节 / 所属对象」下拉的空态文案（同样按上下文说清原因） */
+    objectEmptyText () {
+      if (this.objectSearching) return '查询中…'
+      if (this.form.bizType === 'process') {
+        return this.processFacilityId ? '该配套没有可选的环节' : '请先选择所属配套'
+      }
+      return '没有匹配的记录'
+    },
+    /**
+     * 环节候选是否**全部不可选**（该配套一条进度都没录）。
+     *
+     * ★ 为什么需要这个判断：`t_land_attachment.biz_id` 对环节必须是
+     *   `t_facility_process.id`，没录进度的环节没有这个 id，后端也会拒（「环节进度不存在」）。
+     *   所以下拉里只能禁选；但禁选而不解释，用户看到的就是「全是灰的、点不动」。
+     *   这里把它变成一句可见的出路说明（模板里紧跟在下拉下方）。
+     */
+    processAllUnregistered () {
+      if (this.form.bizType !== 'process' || !this.processFacilityId) return false
+      const rows = this.objectOptions || []
+      if (!rows.length) return false
+      return rows.every(item => item.disabled)
     }
   },
   methods: {
@@ -563,6 +661,10 @@ export default {
       this.doneCount = 0
       this.errorMessage = ''
       this.collapsed = []
+      this.focusFileType = record.fileType ? String(record.fileType) : ''
+      this.focusApplied = false
+      // 解压开关每次打开都回到「不解压」：上一次的勾选不该被静默带进这一批
+      this.unzipArchive = false
       this.uploadingType = ''
       this.pendingType = ''
       this.percent = 0
@@ -572,9 +674,12 @@ export default {
       this.processFacilityId = record.ptId || record.facilityId || ''
       this.landOptions = []
       this.facilityOptions = []
+      this.facilitySearching = false
       this.pickedName = record.bizName || record.lcName || record.bizKey || ''
       this.objectOptions = []
       this.visible = true
+      // 上一轮可能还有候选请求在飞：作废它们，否则会把旧对象的候选填进本次弹窗
+      this.invalidateRequests()
       // 两个上传控件复位：清队列、清进度、清校验清单
       this.$nextTick(() => {
         if (this.$refs.fileUploader) this.$refs.fileUploader.clear()
@@ -638,9 +743,112 @@ export default {
       this.processFacilityId = ''
       this.landOptions = []
       this.facilityOptions = []
+      this.facilitySearching = false
       this.rejected = []
+      // 换了归属类型，上一类还在飞的候选请求一并作废（宗地 / 配套 / 环节都不再相关）
+      this.invalidateRequests()
       this.loadTypes()
       this.loadObjectOptions('')
+    },
+
+    /**
+     * 把「按环节上传」改成「按配套项目上传」，并**沿用已经选好的那条配套**。
+     *
+     * ★ 为什么需要它：环节候选全不可选时（该配套没录进度），唯一的出路是改归属类型 ——
+     *   但用户刚已经走完「选宗地 → 选配套」两步，让他为了换个挂靠点再走一遍是白费力气。
+     *   这里直接把 `form.bizType` 换成 facility、`bizId` 定为那条配套，
+     *   材料目录立刻按该配套展开，用户只需要重选材料类型。
+     * ★ 与 handleBizTypeChange 的区别：那个是「用户手选类型」，必须把级联状态全清；
+     *   这个是「带着配套换挂靠点」，所以要先取走 processFacilityId 再清。
+     */
+    switchToFacilityUpload () {
+      const facilityId = this.processFacilityId
+      if (!facilityId) {
+        return
+      }
+      const option = (this.facilityOptions || []).filter(item => item && item.value === facilityId)[0]
+      this.form.bizType = 'facility'
+      this.form.bizId = facilityId
+      // 配套下拉的 label 就是「名称（编号）」，与后端 withCode 同口径，直接当归属名称用
+      this.pickedName = (option && option.label) || ''
+      // 环节级联状态不再相关（用户已换到配套层级）
+      this.processLandId = ''
+      this.processFacilityId = ''
+      this.landOptions = []
+      this.facilityOptions = []
+      this.facilitySearching = false
+      this.objectOptions = []
+      this.errors = {}
+      this.justUploaded = {}
+      this.recentIds = {}
+      this.tree = { groups: [] }
+      this.treeReady = false
+      // 在飞的环节 / 宗地候选请求全部作废
+      this.invalidateRequests()
+      this.loadTypes()
+      // 重新拉该配套的候选，让「所属对象」下拉能显示已选中的这一条
+      this.loadObjectOptions('')
+      this.loadTree()
+    },
+
+    /**
+     * 竞态守卫之一：登记「这一路候选又发起了一次请求」，返回本次的序号。
+     *
+     * ★ 级联的每一跳都是「先清空、再异步拉」。用户连着换两个宗地 / 两个配套时，
+     *   前一次请求的响应可能后到，把后一次的结果覆盖掉 —— 表现是
+     *   「有时候选了宗地，配套下拉却是空的（或者列的其实是上一个宗地的配套）」。
+     *   序号是每路候选独立递增的，只有最后一次的响应会被采纳。
+     *
+     * @param {string} key 候选的种类：land / facility / process / object
+     * @returns {number} 本次请求的序号
+     */
+    beginRequest (key) {
+      const next = (this.requestSeq[key] || 0) + 1
+      this.$set(this.requestSeq, key, next)
+      return next
+    },
+
+    /** 竞态守卫之二：这次响应还是不是最新的（不是就整段丢弃，连错误提示一起丢） */
+    isLatest (key, seq) {
+      return this.requestSeq[key] === seq
+    },
+
+    /** 把四路候选的序号一起推进一格：在飞的那批响应全部过期（打开弹窗 / 换归属类型时用） */
+    invalidateRequests () {
+      const keys = ['land', 'facility', 'process', 'object']
+      keys.forEach(key => this.beginRequest(key))
+    },
+
+    /**
+     * 取选项背后的**业务行**（宗地 / 配套 / 环节那一行原始数据）。
+     *
+     * ★ 为什么不能直接用 change 事件抛回的 raw：ScreenSelect 的 change 第二个参数
+     *   是**整个选项对象**（`{ value, label, disabled, raw }`），而不是选项里的 raw 字段
+     *   （见 ScreenSelect#normalizedOptions 的 `raw: item` 与 handleSelect 的
+     *   `$emit('change', option.value, option.raw)`）。
+     *   本弹窗的选项把业务行放在 `raw` 上（`{ value: row.id, label, raw: row }`），
+     *   所以 `raw.crzdbh` 永远是 undefined —— 后果是「选完宗地，配套候选一次都没去拉」，
+     *   用户只看到空下拉：环节选不到 → 文件传不了（大屏端「环节进度无法上传」的根因）。
+     *   ★ 优先按 value 回查本地 options（最稳，服务端补位的占位项也能命中），
+     *   查不到再退回事件参数里的那一层。
+     *
+     * @param {Array} options 当前下拉的候选
+     * @param {string} value  选中的值
+     * @param {object} [raw]  ScreenSelect change 抛回的选项对象
+     * @returns {object|null} 业务行；占位项（raw 为 null）返回 null
+     */
+    rowOfOption (options, value, raw) {
+      const hit = (options || []).filter(item => item && item.value === value)[0]
+      if (hit) {
+        return hit.raw || null
+      }
+      return (raw && raw.raw) || null
+    },
+
+    /** 选项上显示给用户的名称（业务行缺失时用它兜底，别让归属名称变成空白） */
+    labelOfOption (value) {
+      const hit = (this.objectOptions || []).filter(item => item && item.value === value)[0]
+      return (hit && hit.label) || ''
     },
 
     /**
@@ -658,8 +866,10 @@ export default {
         return
       }
       this.objectSearching = true
+      const seq = this.beginRequest('object')
       const request = queryAttachmentObjectOptions(type, { keyword, limit: 50 })
       request.then((res) => {
+        if (!this.isLatest('object', seq)) return
         if (!res || !res.success) throw new Error((res && res.message) || '归属对象候选加载失败')
         const rows = res.result || []
         const options = rows.map((row) => (type === 'land'
@@ -672,12 +882,15 @@ export default {
         }
         this.objectOptions = options
       }).catch((e) => {
+        if (!this.isLatest('object', seq)) return
         this.objectOptions = this.form.bizId
           ? [{ value: this.form.bizId, label: this.pickedName || this.form.bizId, raw: null }]
           : []
         this.errorMessage = `归属对象候选加载失败：${(e && e.message) || '未知错误'}`
       }).finally(() => {
-        this.objectSearching = false
+        if (this.isLatest('object', seq)) {
+          this.objectSearching = false
+        }
       })
     },
 
@@ -687,7 +900,9 @@ export default {
 
     loadProcessLandOptions (keyword) {
       this.objectSearching = true
+      const seq = this.beginRequest('land')
       return queryAttachmentObjectOptions('land', { keyword, limit: 50 }).then((res) => {
+        if (!this.isLatest('land', seq)) return
         if (!res || !res.success) throw new Error((res && res.message) || '宗地候选加载失败')
         const rows = res.result || []
         const options = rows.map((row) => ({
@@ -700,10 +915,13 @@ export default {
         }
         this.landOptions = options
       }).catch((e) => {
+        if (!this.isLatest('land', seq)) return
         this.landOptions = []
         this.errorMessage = `宗地候选加载失败：${(e && e.message) || '未知错误'}`
       }).finally(() => {
-        this.objectSearching = false
+        if (this.isLatest('land', seq)) {
+          this.objectSearching = false
+        }
       })
     },
 
@@ -716,17 +934,25 @@ export default {
       this.objectOptions = []
       this.tree = { groups: [] }
       this.treeReady = false
-      if (raw && raw.crzdbh) {
-        this.loadProcessFacilities(raw.crzdbh)
+      // ★ 取业务行必须走 rowOfOption：change 的 raw 是选项对象，raw.crzdbh 取不到
+      //   （见 rowOfOption 的注释）。这里拿不到 crzdbh 就拉不到配套候选，
+      //   整条「宗地 → 配套 → 环节」的级联就断在第一步。
+      const row = this.rowOfOption(this.landOptions, value, raw)
+      if (row && row.crzdbh) {
+        this.loadProcessFacilities(row.crzdbh)
       }
     },
 
     loadProcessFacilities (crzdbh) {
       if (!crzdbh) {
         this.facilityOptions = []
+        this.facilitySearching = false
         return Promise.resolve()
       }
+      const seq = this.beginRequest('facility')
+      this.facilitySearching = true
       return queryAttachmentObjectOptions('processFacility', { crzdbh }).then((res) => {
+        if (!this.isLatest('facility', seq)) return
         if (!res || !res.success) throw new Error((res && res.message) || '配套候选加载失败')
         const rows = res.result || []
         const options = rows.map((row) => ({
@@ -739,8 +965,13 @@ export default {
         }
         this.facilityOptions = options
       }).catch((e) => {
+        if (!this.isLatest('facility', seq)) return
         this.facilityOptions = []
         this.errorMessage = `配套候选加载失败：${(e && e.message) || '未知错误'}`
+      }).finally(() => {
+        if (this.isLatest('facility', seq)) {
+          this.facilitySearching = false
+        }
       })
     },
 
@@ -756,10 +987,13 @@ export default {
     loadProcessOptions () {
       if (!this.processFacilityId) {
         this.objectOptions = []
+        this.objectSearching = false
         return Promise.resolve()
       }
       this.objectSearching = true
+      const seq = this.beginRequest('process')
       return queryAttachmentObjectOptions('process', { ptId: this.processFacilityId }).then((res) => {
+        if (!this.isLatest('process', seq)) return
         if (!res || !res.success) throw new Error((res && res.message) || '环节候选加载失败')
         const rows = res.result || []
         const options = rows.map((row) => ({
@@ -774,10 +1008,13 @@ export default {
         }
         this.objectOptions = options
       }).catch((e) => {
+        if (!this.isLatest('process', seq)) return
         this.objectOptions = []
         this.errorMessage = `环节候选加载失败：${(e && e.message) || '未知错误'}`
       }).finally(() => {
-        this.objectSearching = false
+        if (this.isLatest('process', seq)) {
+          this.objectSearching = false
+        }
       })
     },
 
@@ -796,16 +1033,26 @@ export default {
         this.treeReady = false
         return
       }
-      if (raw && this.form.bizType === 'process') {
-        this.pickedName = `${raw.stageName || ''} / ${raw.lcName || ''}`
-      } else if (raw && this.form.bizType === 'land') {
-        const name = String(raw.dkmc || '').trim()
-        const code = String(raw.crzdbh || '').trim()
-        this.pickedName = name ? (code ? `${name}（${code}）` : name) : code
-      } else if (raw) {
-        this.pickedName = `${raw.ptxmmc || ''}${raw.crzdbh ? '（' + raw.crzdbh + '）' : ''}`.trim()
+      // ★ 取业务行必须走 rowOfOption（见其注释）：直接读 raw.stageName / raw.dkmc
+      //   全是 undefined，归属名称会变成空串或「 / 」，而 bizKey 又是列表里
+      //   「这条附件属于谁」的展示列 —— 空着等于这条记录看不出挂在哪。
+      const row = this.rowOfOption(this.objectOptions, value, raw)
+      const label = this.labelOfOption(value)
+      if (row && this.form.bizType === 'process') {
+        // 环节的展示名 = 阶段 / 环节（缺阶段时只显示环节名）
+        this.pickedName = row.lcName
+          ? (row.stageName ? `${row.stageName} / ${row.lcName}` : row.lcName)
+          : label
+      } else if (row && this.form.bizType === 'land') {
+        // 与后端 requireBizDisplayName / withCode 同口径：名称（编号）
+        const name = String(row.dkmc || '').trim()
+        const code = String(row.crzdbh || '').trim()
+        this.pickedName = name ? (code ? `${name}（${code}）` : name) : (code || label)
+      } else if (row) {
+        this.pickedName = `${row.ptxmmc || ''}${row.crzdbh ? '（' + row.crzdbh + '）' : ''}`.trim() || label
       } else {
-        this.pickedName = this.pickedName || value
+        // 服务端补位的占位项（raw 为 null）：只能拿下拉上显示的名称
+        this.pickedName = label || this.pickedName || value
       }
       this.tree = { groups: [] }
       this.treeReady = false
@@ -841,10 +1088,12 @@ export default {
         }
         this.tree = (res && res.success && res.result) ? res.result : { groups: [] }
         this.treeReady = true
+        this.applyFocusType()
       }).catch(() => {
         if (bizId === this.form.bizId) {
           this.tree = { groups: [] }
           this.treeReady = true
+          this.applyFocusType()
         }
       }).finally(() => {
         if (!silent) {
@@ -855,6 +1104,26 @@ export default {
 
     isExpanded (key) {
       return this.collapsed.indexOf(key) < 0
+    },
+
+    /**
+     * 应用「本次上传到哪个材料类型」的聚焦：只展开目标类型，其余全收起。
+     *
+     * ★ 只在树第一次回来时应用一次（focusApplied），之后用户自己点开的类型
+     *   不再被静默收回去 —— 聚焦是打开弹窗那一刻的定位，不是常驻约束。
+     * ★ 必须等树回来才应用：分组的 key 由后端给（`type:bizId:码`），
+     *   而「还没有文件的类型」用前端造的 `empty:码`；树到达前后 key 会变，
+     *   提前按 key 收起，等数据回来就一条也对不上了。
+     */
+    applyFocusType () {
+      if (!this.focusFileType || this.focusApplied) return
+      const list = this.groups || []
+      if (!list.length) return
+      const target = String(this.focusFileType)
+      this.collapsed = list
+        .filter(group => String(group.fileType) !== target)
+        .map(group => group.key)
+      this.focusApplied = true
     },
 
     toggle (key) {
@@ -974,6 +1243,10 @@ export default {
      * ★ 这里承接的是「第二步」：文件已经在服务器上，把它挂到业务对象与材料类型上。
      *   登记失败不会让 ScreenUpload 重传字节（那样会浪费一次上传），
      *   而是记进失败清单、由用户在列表里看到「文件在盘上但没登记」。
+     *
+     * ★ 勾了「解压压缩包」且这份是 zip/rar/7z 时改走解压：
+     *   包里每个文件单独登记成一条附件，压缩包本身**不登记**
+     *   （业务口径 2026-12-03：解压成功不留压缩包；失败才按普通文件保留）。
      */
     handleUploaded (payload) {
       const file = payload && payload.file
@@ -988,6 +1261,10 @@ export default {
         // 宁可报错也不静默：这是「字节已经上去了、却挂不到任何材料类型」的状态，
         // 用户必须知道要去重传，否则会以为系统没有反应（历史 bug 的实际表现）。
         this.errorMessage = `${file.name}：文件已上传到服务器，但没有确定材料类型，未能登记到目录，请重新在该类型下选择文件`
+        return
+      }
+      if (this.unzipArchive && isArchiveFile(file.name)) {
+        this.extractAndRegister(file, typeCode, storePath)
         return
       }
       this.saveMeta(file, typeCode, storePath).then((record) => {
@@ -1010,23 +1287,115 @@ export default {
       })
     },
 
+    /** 开关变化：只记状态，不起任何请求（开关本身不触发上传） */
+    handleUnzipChange (event) {
+      this.unzipArchive = !!(event && event.target && event.target.checked)
+    },
+
+    /**
+     * 解压 → 逐个登记。
+     *
+     * <p>★ 解压失败不能让文件消失：把压缩包本身按普通文件登记，并如实报原因。
+     *
+     * @param {File} file       浏览器里的原始压缩包（取名字与字节数兜底）
+     * @param {string} typeCode 目标材料类型
+     * @param {string} storePath 压缩包的相对存储路径
+     */
+    extractAndRegister (file, typeCode, storePath) {
+      return extractArchive(storePath, file.name).then((res) => {
+        const payload = (res && res.success && res.result) || {}
+        const items = payload.files || []
+        if (!items.length) {
+          throw new Error((res && res.message) || '压缩包内没有可解压的文件')
+        }
+        return this.saveExtractedFiles(items, typeCode).then((stat) => {
+          const parts = []
+          if (stat.failed) {
+            parts.push(`${stat.failed} 个文件登记失败`)
+          }
+          const skippedText = describeSkipped(payload.skipped)
+          if (skippedText) {
+            parts.push(skippedText)
+          }
+          // 少了几份必须说清楚，否则用户会认为系统吞了文件
+          this.errorMessage = parts.length ? `「${file.name}」：${parts.join('，')}` : ''
+          if (stat.ok > 0) {
+            this.$emit('ok')
+            this.loadTree(true)
+          }
+        })
+      }).catch((e) => {
+        const reason = (e && e.message) || '解压失败'
+        this.errorMessage = `「${file.name}」未解压（${reason}），已按普通文件保存`
+        return this.saveMeta(file, typeCode, storePath).then((record) => {
+          if (!record) {
+            return
+          }
+          this.doneCount += 1
+          this.upsertRecent(typeCode, record)
+          this.$emit('ok')
+          this.loadTree(true)
+        })
+      })
+    },
+
+    /**
+     * 把解出来的文件逐个登记（串行，与单独上传同一套校验）。
+     * 单个失败不影响其余，失败数回给调用方汇总提示。
+     *
+     * @returns {Promise<{ok:number, failed:number}>}
+     */
+    saveExtractedFiles (items, typeCode) {
+      const stat = { ok: 0, failed: 0 }
+      let chain = Promise.resolve()
+      items.forEach((item) => {
+        chain = chain.then(() => this.saveMetaOf(item, typeCode).then((record) => {
+          if (record) {
+            stat.ok += 1
+            this.doneCount += 1
+            this.upsertRecent(typeCode, record)
+          } else {
+            stat.failed += 1
+          }
+        }).catch(() => {
+          stat.failed += 1
+        }))
+      })
+      return chain.then(() => stat)
+    },
+
     /**
      * 第二步：落库（材料类型由「点哪个类型」决定）。
      * @returns {Promise<object>} 落库后的附件记录（saveAttachment 的 result）
      */
     saveMeta (file, typeCode, storePath) {
+      return this.saveMetaOf({
+        fileName: file.name,
+        fileSize: file.size,
+        fileExt: resolveExt(file.name),
+        contentType: file.type || null,
+        storePath
+      }, typeCode)
+    },
+
+    /**
+     * 登记一条附件（单个文件与解压出来的文件共用）。
+     * ★ 解压出来的文件没有 File 对象：文件名/大小/扩展名都来自后端解压结果，
+     *   这里只做字段搬运，不重新猜测。
+     */
+    saveMetaOf (item, typeCode) {
       const data = {
         bizType: this.form.bizType,
         bizId: this.form.bizId,
         // bizKey 存可读名称（列表与检索直接展示它，避免每次联表）
         bizKey: this.pickedName || null,
         fileType: typeCode,
-        fileName: file.name,
-        fileExt: resolveExt(file.name),
-        fileSize: file.size,
-        contentType: file.type || null,
+        fileName: item.fileName,
+        fileExt: item.fileExt || resolveExt(item.fileName),
+        fileSize: item.fileSize,
+        contentType: item.contentType || null,
         storeType: 'local',
-        storePath,
+        storePath: item.storePath,
         sortNo: null
       }
       return saveAttachment(data).then((res) => {
@@ -1143,6 +1512,55 @@ export default {
     }
   }
 
+  /*
+   * 整段归属的说明条（跨两列）。
+   * ★ 与 __picked 的分工：__picked 是某个字段的补充信息（渲染在字段下方、不占宽度）；
+   *   这条解释的是「这一整段归属为什么走不通」，所以要占满一行，并带一点底色
+   *   把它和上面的表单分开 —— 它不是一个字段的提示，是一段路的替代走法。
+   */
+  &__notice {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 6px;
+    margin: 0;
+    padding: 6px var(--screen-space-2);
+    font-size: var(--screen-font-xs);
+    line-height: 1.7;
+    color: var(--screen-text-sub);
+    background: rgba(245, 165, 36, 0.08);
+    border-left: 2px solid rgba(245, 165, 36, 0.55);
+    border-radius: var(--screen-radius-sm);
+  }
+
+  &__notice-icon {
+    flex: 0 0 auto;
+    color: var(--screen-warning);
+  }
+
+  /*
+   * 行内动作（「改传到该配套项目」这类）。
+   * ★ 做成链接式而不是第二个按钮：它是一句话里的一个动作，
+   *   和上面那两个下拉框不是同一层级的操作，给按钮外观会抢走注意力。
+   * ★ 下划线用 dashed 而不是实线：与「可点击的文字」区分开，避免被当成普通链接。
+   */
+  &__inline-action {
+    padding: 0 2px;
+    font-family: inherit;
+    font-size: var(--screen-font-xs);
+    color: var(--screen-accent-soft);
+    background: none;
+    border: 0;
+    border-bottom: 1px dashed rgba(103, 178, 255, 0.5);
+    cursor: pointer;
+    transition: color var(--screen-duration) var(--screen-ease);
+    .screen-focus-ring();
+
+    &:hover {
+      color: var(--screen-accent-bright);
+    }
+  }
+
   &__tree-head {
     display: flex;
     align-items: baseline;
@@ -1167,6 +1585,31 @@ export default {
   &__tree-hint {
     font-size: var(--screen-font-xs);
     color: var(--screen-text-mute);
+  }
+
+  /*
+   * 解压开关：靠右贴在目录标题行末尾。
+   * ★ 用原生 checkbox + accent-color，而不是自绘一套：大屏组件库里没有 Checkbox，
+   *   自绘会与其它表单控件的焦点环 / 深浅色不一致（import 弹窗里的「跳过错误行」同理）。
+   */
+  &__unzip {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--screen-font-xs);
+    color: var(--screen-text-sub);
+    white-space: nowrap;
+    cursor: pointer;
+    .screen-focus-ring();
+  }
+
+  &__unzip-check {
+    width: 13px;
+    height: 13px;
+    margin: 0;
+    accent-color: var(--screen-accent);
+    cursor: pointer;
   }
 
   &__placeholder {

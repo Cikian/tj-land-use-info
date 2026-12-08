@@ -390,6 +390,56 @@ public class CompletionArchiveApiTest extends LandIntegrationTestBase {
         assertTrue(disposition.contains("filename*=UTF-8''"), "文件名应由 URLEncoder 编码：" + disposition);
     }
 
+    /**
+     * ★ 1:N 的接口级验证（2026-11-30）。
+     *
+     * <p>卡住四件事：`/linkArchives` 的**逗号分隔参数**能被 {@code @RequestParam} 绑定、
+     * 返回值是「实际新增份数」、`/primaryArchive` 生效后 {@code archiveId} 跟着换、
+     * 取消主扫描件后自动提升剩余一份（不能让一条还挂着 1 份的档案显示「未挂扫描件」）。
+     */
+    @Test
+    public void linkMultipleArchivesAndSetPrimary() throws Exception {
+        List<String> archiveIds = pickArchiveIds(2);
+        if (archiveIds.size() < 2) {
+            System.out.println("[跳过] 库里可关联的档案不足 2 份，无法验证多份关联接口");
+            return;
+        }
+        String id = addArchive("JG-TEST-API-3001", "接口级多份关联（可删）");
+
+        // 一次挂两份
+        mockMvc.perform(post(BASE + "/linkArchives")
+                        .param("id", id)
+                        .param("archiveIds", archiveIds.get(0) + "," + archiveIds.get(1)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.result").value(2));
+
+        mockMvc.perform(get(BASE + "/queryById").param("id", id))
+                .andExpect(jsonPath("$.result.archiveCount").value(2))
+                .andExpect(jsonPath("$.result.linkedArchives.length()").value(2))
+                .andExpect(jsonPath("$.result.archiveId").value(archiveIds.get(0)));
+
+        // 设主：换成第二份
+        mockMvc.perform(post(BASE + "/primaryArchive").param("id", id).param("archiveId", archiveIds.get(1)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true));
+        mockMvc.perform(get(BASE + "/queryById").param("id", id))
+                .andExpect(jsonPath("$.result.archiveId").value(archiveIds.get(1)));
+
+        // 重复提交同一批 → 幂等，实际新增 0
+        mockMvc.perform(post(BASE + "/linkArchives")
+                        .param("id", id)
+                        .param("archiveIds", archiveIds.get(0) + "," + archiveIds.get(1)))
+                .andExpect(jsonPath("$.result").value(0));
+
+        // 取消「主扫描件」那一份 → 自动提升剩余一份
+        mockMvc.perform(post(BASE + "/unlinkArchive").param("id", id).param("archiveId", archiveIds.get(1)))
+                .andExpect(jsonPath("$.success").value(true));
+        mockMvc.perform(get(BASE + "/queryById").param("id", id))
+                .andExpect(jsonPath("$.result.archiveCount").value(1))
+                .andExpect(jsonPath("$.result.archiveId").value(archiveIds.get(0)));
+    }
+
     // ==================================================================
     // 辅助
     // ==================================================================
@@ -425,5 +475,19 @@ public class CompletionArchiveApiTest extends LandIntegrationTestBase {
             return null;
         }
         return arr.get(0).get("id").asText();
+    }
+
+    /** 取前 N 个可关联的档案 id（库里不足时返回实际数量） */
+    private List<String> pickArchiveIds(int limit) throws Exception {
+        String body = mockMvc.perform(get(BASE + "/archive/pick").param("limit", String.valueOf(limit)))
+                .andReturn().getResponse().getContentAsString();
+        JsonNode arr = objectMapper.readTree(body).get("result");
+        List<String> ids = new ArrayList<>();
+        if (arr != null) {
+            for (JsonNode node : arr) {
+                ids.add(node.get("id").asText());
+            }
+        }
+        return ids;
     }
 }

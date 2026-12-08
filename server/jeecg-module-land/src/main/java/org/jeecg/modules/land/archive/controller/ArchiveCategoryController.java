@@ -8,9 +8,12 @@ import org.apache.shiro.authz.annotation.RequiresPermissions;
 import org.jeecg.common.api.vo.Result;
 import org.jeecg.common.aspect.annotation.AutoLog;
 import org.jeecg.common.exception.JeecgBootException;
+import org.jeecg.modules.land.archive.dto.ArchiveCategoryMigrateDTO;
 import org.jeecg.modules.land.archive.dto.ArchiveCategorySortDTO;
 import org.jeecg.modules.land.archive.entity.ArchiveCategory;
 import org.jeecg.modules.land.archive.service.IArchiveCategoryService;
+import org.jeecg.modules.land.archive.vo.ArchiveCategoryImpactVO;
+import org.jeecg.modules.land.archive.vo.ArchiveCategoryMigrateResultVO;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -49,7 +52,9 @@ import java.util.List;
  *   GET    /land/archive/category/checkName 同级重名校验
  *   POST   /land/archive/category/add       新建类别
  *   PUT    /land/archive/category/edit      编辑（更名 / 排序 / 移动 / 启停）
- *   DELETE /land/archive/category/delete    移除类别（含前置校验）
+ *   DELETE /land/archive/category/delete    移除类别（严格为空才能删，旧入口）
+ *   GET    /land/archive/category/impact    类别影响范围（子类别 / 文件 / 案卷数）
+ *   POST   /land/archive/category/deleteWithMigrate 迁移并移除（页面「移除 / 合并」）
  *   POST   /land/archive/category/sort      同级排序 / 拖拽移动落库
  *   POST   /land/archive/category/status    启用 / 停用
  * </pre>
@@ -182,9 +187,12 @@ public class ArchiveCategoryController {
      *
      * <p>前置校验：① 该类别下无子类别；② 该类别及其子类下无档案文件（t_archive_file）。
      * 校验不通过时返回具体业务提示，例如「该类别（含子类别）下存在 3 个档案文件，无法移除」。
+     *
+     * <p>页面「移除 / 合并到…」走的是 {@code /deleteWithMigrate}（可带文件迁移、可连子树一起删），
+     * 本接口保留给「必须严格为空才能删」的调用方。
      */
     @AutoLog(value = "档案类别-移除")
-    @ApiOperation(value = "档案类别-移除", notes = "有子类别或有档案时不允许移除")
+    @ApiOperation(value = "档案类别-移除", notes = "有子类别或有档案时不允许移除；页面改用 /deleteWithMigrate")
     @RequiresPermissions(PERM_DELETE)
     @DeleteMapping(value = "/delete")
     public Result<?> delete(@RequestParam(name = "id", required = true) String id) {
@@ -196,6 +204,46 @@ public class ArchiveCategoryController {
         } catch (Exception e) {
             log.error("移除档案类别失败", e);
             return Result.error("移除失败：" + e.getMessage());
+        }
+    }
+
+    /**
+     * 类别影响范围（移除 / 合并弹窗的确认文案）。
+     */
+    @AutoLog(value = "档案类别-影响范围")
+    @ApiOperation(value = "档案类别-影响范围", notes = "子类别数 / 卷内文件数 / 涉及案卷数，用于确认弹窗")
+    @RequiresPermissions(PERM_LIST)
+    @GetMapping(value = "/impact")
+    public Result<ArchiveCategoryImpactVO> impact(@RequestParam(name = "id", required = true) String id) {
+        try {
+            return Result.OK(archiveCategoryService.queryImpact(id));
+        } catch (JeecgBootException e) {
+            return Result.error(e.getMessage());
+        } catch (Exception e) {
+            log.error("查询档案类别影响范围失败", e);
+            return Result.error("查询影响范围失败：" + e.getMessage());
+        }
+    }
+
+    /**
+     * 迁移并移除（页面「移除」「合并到…」的统一入口）。
+     *
+     * <p>把该类别整棵子树下的卷内文件改挂到目标类别，然后逻辑删除整棵子树。
+     * 子树下没有文件时不需要目标类别，等价于「整棵空子树一次删掉」。
+     */
+    @AutoLog(value = "档案类别-迁移并移除")
+    @ApiOperation(value = "档案类别-迁移并移除", notes = "先迁移文件再删除整棵子树；无文件时可直接删")
+    @RequiresPermissions(PERM_DELETE)
+    @PostMapping(value = "/deleteWithMigrate")
+    public Result<ArchiveCategoryMigrateResultVO> deleteWithMigrate(
+            @RequestBody ArchiveCategoryMigrateDTO dto) {
+        try {
+            return Result.OK("操作成功！", archiveCategoryService.deleteWithMigrate(dto));
+        } catch (JeecgBootException e) {
+            return Result.error(e.getMessage());
+        } catch (Exception e) {
+            log.error("档案类别迁移并移除失败", e);
+            return Result.error("操作失败：" + e.getMessage());
         }
     }
 

@@ -2,7 +2,7 @@
  * 查询统计 · 页面常量
  * ===============================================================
  * 只放「不随接口变化」的东西：
- *   · 四个页签（经营性用地查询 / 用地配套项目查询 / 查询导出 / 预警信息查询）；
+ *   · 三个页签（经营性用地查询 / 用地配套项目查询 / 查询导出）；
  *   · 「分析结果」指标的展示顺序与单位（与高保真 `查询统计.html` 一致）；
  *   · 若干枚举下拉的候选值（是/否、批复状态、项目分类）。
  *
@@ -12,21 +12,20 @@
  */
 
 /**
- * 四个页签（与 views/screen/query/index.vue 的 activeTab 对应）。
+ * 三个页签（与 views/screen/query/index.vue 的 activeTab 对应）。
  *
  * ★ 页签 key 的白名单在 `views/screen/index.vue` 的 `QUERY_TABS`，两处必须同步改；
- *   漏改白名单的表现是「深链 /screen/query?tab=warning 进不去、静默落回默认页签」。
+ *   漏改白名单的表现是「深链 /screen/query?tab=land 进不去、静默落回默认页签」。
  *
- * ★ `icon` 取 ScreenIcon 里**真实存在**的图形名：契约写的是 `warning`，但
- *   components/screen/ScreenIcon.vue 的几何表里没有 `warning`（查不到就静默不渲染，
- *   不报错也不告警），所以用同语义的 `alert-triangle`。当前页签壳只渲染文字、
- *   不渲染图标，这个字段是给「以后页签带图标」预留的。
+ * ★★ 2026-12-03：原第四个页签「预警信息查询」已下线 —— 分级预警（环节/阶段/总体
+ *   三种口径）全部以 29 环节的进度与逾期天数为分子分母，环节按业务决定整体停用后，
+ *   预警既没有新数据可算，也不该再让用户从这里进去看一份不再更新的历史预警。
+ *   预警的后端接口与历史记录都保留在库里（`t_process_warning` 等），恢复时接回即可。
  */
 export const QUERY_TABS = [
   { key: 'land', label: '经营性用地查询' },
   { key: 'facility', label: '用地配套项目查询' },
-  { key: 'advanced', label: '查询导出' },
-  { key: 'warning', label: '预警信息查询', icon: 'alert-triangle' }
+  { key: 'advanced', label: '查询导出' }
 ]
 
 /** 项目分类（旧系统 getCnd 的 xmfl 取值） */
@@ -103,6 +102,43 @@ export const FACILITY_METRICS = [
 /** 按数据集取指标定义 */
 export function metricsOf (dataType) {
   return dataType === 'facility' ? FACILITY_METRICS : LAND_METRICS
+}
+
+/**
+ * 指标数值的展示文本（两处消费：底抽屉标题行的 StatMetricStrip、
+ * 面板形态的 StatSummaryPanel —— 同一份格式化，避免「两个地方数字写法不同」）。
+ *
+ * ★ 后端没返回这个指标时返回「—」而不是 0：0 会被误读成「真的是 0」。
+ * ★ 小数位由指标定义决定（配套费总额 3 位，其余整数；百分数固定 1 位），
+ *   **不含单位** —— 单位由 metricUnitText 单独取，两者各自拼到界面上。
+ *
+ * @param {{key: string, unit?: string, percent?: boolean, precision?: number}} metric 指标定义
+ * @param {object} summary 后端 StatSummaryVO
+ */
+export function metricText (metric, summary) {
+  if (!metric) {
+    return '—'
+  }
+  const raw = summary ? summary[metric.key] : null
+  if (raw === null || raw === undefined || raw === '') {
+    return '—'
+  }
+  const num = Number(raw)
+  if (Number.isNaN(num)) {
+    return String(raw)
+  }
+  if (metric.percent) {
+    return `${num.toFixed(1)}%`
+  }
+  return num.toFixed(metric.precision || 0)
+}
+
+/** 指标单位（百分数指标自身已带 %，不重复拼单位） */
+export function metricUnitText (metric) {
+  if (!metric || metric.percent) {
+    return ''
+  }
+  return metric.unit || ''
 }
 
 /** 分页可选条数 */

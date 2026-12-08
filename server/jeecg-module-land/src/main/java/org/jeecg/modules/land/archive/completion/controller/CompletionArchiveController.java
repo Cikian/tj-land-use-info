@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import io.swagger.annotations.Api;
 import io.swagger.annotations.ApiOperation;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang.StringUtils;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.shiro.authz.annotation.RequiresPermissions;
 import org.jeecg.common.api.vo.Result;
@@ -32,6 +33,7 @@ import javax.servlet.http.HttpServletResponse;
 import java.io.OutputStream;
 import java.net.URLEncoder;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
@@ -70,11 +72,13 @@ import java.util.stream.Collectors;
  *   DELETE /land/archive/completion/deleteBatch     批量删除
  *   GET    /land/archive/completion/generateNo      预生成档案编号 JG-{yyyy}-{4位}
  *   GET    /land/archive/completion/checkNo         档案编号唯一校验
- *   GET    /land/archive/completion/relatedArchives 该档案的关联扫描件
+ *   GET    /land/archive/completion/relatedArchives 该档案的候选扫描件（挑档案用）
  *   GET    /land/archive/completion/archive/pick    挑档案（关联时用）
- *   POST   /land/archive/completion/linkArchive      关联扫描件
- *   POST   /land/archive/completion/linkArchiveBatch 批量关联扫描件（整批事务）
- *   POST   /land/archive/completion/unlinkArchive   取消关联
+ *   POST   /land/archive/completion/linkArchive      关联扫描件（追加一份，1:N）
+ *   POST   /land/archive/completion/linkArchives     ★一条档案追加多份（1:N，逗号分隔，幂等）
+ *   POST   /land/archive/completion/linkArchiveBatch 批量关联扫描件（多条档案 → 同一份，整批事务）
+ *   POST   /land/archive/completion/unlinkArchive   取消关联（带 archiveId 取消一份，不带取消全部）
+ *   POST   /land/archive/completion/primaryArchive  ★设为主扫描件
  *   GET    /land/archive/completion/exportXls       导出档案信息 Excel
  * </pre>
  *
@@ -85,7 +89,7 @@ import java.util.stream.Collectors;
  *
  * <p><b>扫描件不在本模块上传</b>：扫描件本体统一走档案管理模块
  * （{@code POST /sys/common/upload} + {@code /land/archive/**}），
- * 本模块只通过 {@code linkArchive} 记一个指针。
+ * 本模块只记关联关系（{@code t_completion_archive_link}，一条历史档案可挂多份）。
  */
 @Slf4j
 @Api(tags = "档案管理-竣工验收项目历史工程资料数字化档案")
@@ -352,7 +356,7 @@ public class CompletionArchiveController {
 
     @AutoLog(value = "竣工验收历史档案-关联扫描件")
     @ApiOperation(value = "竣工验收历史档案-关联扫描件",
-            notes = "写本模块自己的 archive_id 与 archive_count，不修改档案表")
+            notes = "追加一份扫描件（1:N，幂等）；首次关联自动成为主扫描件。只写本模块关联表，不修改档案表")
     @RequiresPermissions(PERM_EDIT)
     @PostMapping(value = "/linkArchive")
     public Result<?> linkArchive(@RequestParam(name = "id") String id,
@@ -365,6 +369,80 @@ public class CompletionArchiveController {
         } catch (Exception e) {
             log.error("历史档案关联扫描件失败", e);
             return Result.error("关联失败：" + e.getMessage());
+        }
+    }
+
+    /**
+     * 一条历史档案追加关联多份扫描件（1:N）。
+     *
+     * <p>{@code archiveIds} 用逗号分隔（与本项目其它批量接口的 query string 口径一致），
+     * 也接受重复值（服务端去重）。整批先校验再写，不会出现「挂了 3 份、第 4 份报错」。
+     */
+    @AutoLog(value = "竣工验收历史档案-批量关联多份扫描件")
+    @ApiOperation(value = "竣工验收历史档案-批量关联多份扫描件",
+            notes = "archiveIds 逗号分隔；幂等（已挂过的跳过），返回实际新增份数")
+    @RequiresPermissions(PERM_EDIT)
+    @PostMapping(value = "/linkArchives")
+    public Result<Integer> linkArchives(@RequestParam(name = "id") String id,
+                                        @RequestParam(name = "archiveIds") String archiveIds) {
+        try {
+            List<String> ids = new ArrayList<>();
+            for (String item : StringUtils.split(archiveIds == null ? "" : archiveIds, ',')) {
+                ids.add(item);
+            }
+            int added = completionService.linkArchiveList(id, ids);
+            return Result.OK("已关联 " + added + " 份扫描件", added);
+        } catch (JeecgBootException e) {
+            return Result.error(e.getMessage());
+        } catch (Exception e) {
+            log.error("历史档案批量关联多份扫描件失败", e);
+            return Result.error("关联失败：" + e.getMessage());
+        }
+    }
+
+    /**
+     * 取消关联。
+     *
+     * <p>带 {@code archiveId} = 只取消这一份（1:N 下的常规用法）；
+     * 不带 = 取消全部（兼容改造前的接口语义，管理端批量场景仍在用）。
+     */
+    @AutoLog(value = "竣工验收历史档案-取消关联扫描件")
+    @ApiOperation(value = "竣工验收历史档案-取消关联扫描件",
+            notes = "带 archiveId 只取消这一份；不带则取消全部。不删除档案本身")
+    @RequiresPermissions(PERM_EDIT)
+    @PostMapping(value = "/unlinkArchive")
+    public Result<?> unlinkArchive(@RequestParam(name = "id") String id,
+                                   @RequestParam(name = "archiveId", required = false) String archiveId) {
+        try {
+            if (StringUtils.isBlank(archiveId)) {
+                completionService.unlinkArchive(id);
+                return Result.OK("已取消全部关联！");
+            }
+            completionService.removeArchiveLink(id, archiveId);
+            return Result.OK("已取消该份关联！");
+        } catch (JeecgBootException e) {
+            return Result.error(e.getMessage());
+        } catch (Exception e) {
+            log.error("历史档案取消关联扫描件失败", e);
+            return Result.error("取消关联失败：" + e.getMessage());
+        }
+    }
+
+    @AutoLog(value = "竣工验收历史档案-设为主扫描件")
+    @ApiOperation(value = "竣工验收历史档案-设为主扫描件",
+            notes = "把已关联的某一份设为主扫描件（写入 archive_id），同一时刻只有一份")
+    @RequiresPermissions(PERM_EDIT)
+    @PostMapping(value = "/primaryArchive")
+    public Result<?> primaryArchive(@RequestParam(name = "id") String id,
+                                    @RequestParam(name = "archiveId") String archiveId) {
+        try {
+            completionService.setPrimaryArchive(id, archiveId);
+            return Result.OK("已设为主扫描件！");
+        } catch (JeecgBootException e) {
+            return Result.error(e.getMessage());
+        } catch (Exception e) {
+            log.error("历史档案设为主扫描件失败", e);
+            return Result.error("设置失败：" + e.getMessage());
         }
     }
 
@@ -383,22 +461,6 @@ public class CompletionArchiveController {
         } catch (Exception e) {
             log.error("历史档案批量关联扫描件失败", e);
             return Result.error("批量关联失败，整批未保存：" + e.getMessage());
-        }
-    }
-
-    @AutoLog(value = "竣工验收历史档案-取消关联扫描件")
-    @ApiOperation(value = "竣工验收历史档案-取消关联扫描件", notes = "只清本模块的 archive_id 指针，不删除档案本身")
-    @RequiresPermissions(PERM_EDIT)
-    @PostMapping(value = "/unlinkArchive")
-    public Result<?> unlinkArchive(@RequestParam(name = "id") String id) {
-        try {
-            completionService.unlinkArchive(id);
-            return Result.OK("已取消关联！");
-        } catch (JeecgBootException e) {
-            return Result.error(e.getMessage());
-        } catch (Exception e) {
-            log.error("历史档案取消关联扫描件失败", e);
-            return Result.error("取消关联失败：" + e.getMessage());
         }
     }
 

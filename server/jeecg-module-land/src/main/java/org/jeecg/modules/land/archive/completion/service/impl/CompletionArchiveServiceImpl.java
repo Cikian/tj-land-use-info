@@ -1,5 +1,6 @@
 package org.jeecg.modules.land.archive.completion.service.impl;
 
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -10,7 +11,9 @@ import org.jeecg.common.exception.JeecgBootException;
 import org.jeecg.modules.land.archive.completion.dto.CompletionQueryDTO;
 import org.jeecg.modules.land.archive.completion.dto.CompletionSaveDTO;
 import org.jeecg.modules.land.archive.completion.entity.CompletionArchive;
+import org.jeecg.modules.land.archive.completion.entity.CompletionArchiveLink;
 import org.jeecg.modules.land.archive.completion.enums.DigitizeStatus;
+import org.jeecg.modules.land.archive.completion.mapper.CompletionArchiveLinkMapper;
 import org.jeecg.modules.land.archive.completion.mapper.CompletionArchiveMapper;
 import org.jeecg.modules.land.archive.completion.service.ICompletionArchiveService;
 import org.jeecg.modules.land.archive.completion.support.CompletionSupport;
@@ -42,7 +45,9 @@ import java.util.Map;
  * <ol>
  *   <li><b>档案增删改</b>：档案编号（自动/手工）、数字化状态校验、进度折算；</li>
  *   <li><b>查询与统计</b>：列表 / 状态计数 / 6 组统计共用同一套条件（SQL 侧同一段 queryWhere）；</li>
- *   <li><b>扫描件关联</b>：只写自己表的 {@code archive_id} / {@code archive_count}，
+ *   <li><b>扫描件关联</b>：关联关系落在 {@code t_completion_archive_link}（<b>1:N</b>，
+ *       一条历史档案可挂多份扫描件档案），主扫描件指针与份数写在
+ *       {@code t_completion_archive.archive_id / archive_count}；
  *       <b>不写</b> {@code t_archive}（扫描件生命周期归档案模块）；</li>
  *   <li><b>历史项目可空关联</b>：{@code land_id} / {@code facility_id} / {@code crzdbh}
  *       允许为空——存量历史项目不一定有对应的宗地/配套项目记录（清单 §6.3.8）。</li>
@@ -83,8 +88,19 @@ public class CompletionArchiveServiceImpl
     /** 单次批量关联上限，避免请求体过大或长事务占用连接 */
     private static final int BATCH_LINK_MAX = 100;
 
+    /**
+     * 单条历史档案最多可关联的扫描件份数。
+     *
+     * <p>不是业务上限（一个项目十几卷很正常），而是防「误点全选把整个档案库挂上来」：
+     * 超过这个数基本是把「挑档案」当成了批量导入，提示用户分批处理。
+     */
+    private static final int LINK_MAX_PER_ARCHIVE = 100;
+
     @Autowired
     private CompletionSupport completionSupport;
+
+    @Autowired
+    private CompletionArchiveLinkMapper linkMapper;
 
     // ==================================================================
     // 查询
@@ -114,6 +130,12 @@ public class CompletionArchiveServiceImpl
             return null;
         }
         CompletionSupport.fillDigitizeStats(archive);
+        // 已关联的扫描件（1:N，主扫描件在最前）；份数按「有效关联」重算，
+        // 避免 archive_count 冗余列与实际关联表漂移（档案被软删时尤其容易不一致）
+        List<RelatedArchiveVO> linked = baseMapper.selectLinkedArchives(archive.getId());
+        archive.setLinkedArchives(linked);
+        archive.setArchiveCount(linked.size());
+        // 候选（挑档案用）：本项目下的档案，主扫描件优先，条数有上限
         archive.setRelatedArchives(queryRelatedArchivesByEntity(archive, ARCHIVE_LIMIT_DEFAULT));
         return archive;
     }
@@ -191,8 +213,9 @@ public class CompletionArchiveServiceImpl
         archive.setCreateBy(completionSupport.currentUsername());
         archive.setCreateTime(new Date());
         CompletionSupport.fillDigitizeStats(archive);
-        // 关联扫描件数是冗余缓存，只在「能确定归属」时算（facilityId 或 crzdbh 至少有一个）
-        archive.setArchiveCount(countRelatedArchives(archive.getFacilityId(), archive.getCrzdbh()));
+        // 新建时还没有任何关联：份数从 0 起，之后由 syncArchivePointer 维护
+        // （★ 改造前这里写的是「同配套项目下的候选档案数」，与界面「扫描件 N 份」不符）
+        archive.setArchiveCount(0);
 
         // 档案编号：手工填了就校验唯一；没填就自动生成（并发冲突时重试）
         JeecgBootException lastError = null;
@@ -248,7 +271,8 @@ public class CompletionArchiveServiceImpl
         update.setDigitizeStatus(StringUtils.isNotBlank(dto.getDigitizeStatus())
                 ? dto.getDigitizeStatus().trim() : old.getDigitizeStatus());
         CompletionSupport.fillDigitizeStats(update);
-        update.setArchiveCount(countRelatedArchives(update.getFacilityId(), update.getCrzdbh()));
+        // ★ 刻意不在这里算 archive_count：它是「已关联份数」，只由 syncArchivePointer 维护；
+        //   updateCompletionAll 也不写这两列（见 Mapper 注释），编辑表单碰不到扫描件关联。
         update.setUpdateBy(completionSupport.currentUsername());
         update.setUpdateTime(new Date());
 
@@ -374,27 +398,83 @@ public class CompletionArchiveServiceImpl
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void linkArchive(String id, String archiveId) {
-        if (StringUtils.isBlank(id)) {
-            throw new JeecgBootException("缺少档案ID");
-        }
-        if (StringUtils.isBlank(archiveId)) {
+        CompletionArchive archive = requireArchive(id);
+        String target = requireLinkableArchive(archiveId);
+        int added = appendLinks(archive, java.util.Collections.singletonList(target));
+        syncArchivePointer(archive);
+        log.info("历史档案关联扫描件：completionId={}, archiveNo={}, archiveId={}, 新增={}, 操作人={}",
+                archive.getId(), archive.getArchiveNo(), target, added, completionSupport.currentUsername());
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public int linkArchiveList(String id, List<String> archiveIds) {
+        CompletionArchive archive = requireArchive(id);
+        List<String> targets = normalizeArchiveIds(archiveIds);
+        if (targets.isEmpty()) {
             throw new JeecgBootException("请选择要关联的扫描件档案");
         }
-        CompletionArchive archive = getById(id);
-        if (archive == null) {
-            throw new JeecgBootException("档案不存在或已被删除");
+        // 先整体校验（存在性 + 份数上限）再写，避免「挂了 3 份、第 4 份才报错」
+        List<String> fresh = new ArrayList<>(targets.size());
+        for (String target : targets) {
+            requireLinkableArchive(target);
+            if (!linkExists(archive.getId(), target)) {
+                fresh.add(target);
+            }
         }
-        if (baseMapper.countArchiveById(archiveId.trim()) <= 0) {
-            throw new JeecgBootException("档案不存在或已被删除，无法关联");
+        int existing = linkMapper.countValidLinks(archive.getId());
+        if (existing + fresh.size() > LINK_MAX_PER_ARCHIVE) {
+            throw new JeecgBootException("单条历史档案最多关联 " + LINK_MAX_PER_ARCHIVE
+                    + " 份扫描件，当前已有 " + existing + " 份，本次新增 " + fresh.size() + " 份");
         }
-        int rows = baseMapper.updateArchiveLink(archive.getId(), archiveId.trim(),
-                countRelatedArchives(archive.getFacilityId(), archive.getCrzdbh()),
-                completionSupport.currentUsername(), new Date());
-        if (rows <= 0) {
-            throw new JeecgBootException("关联扫描件失败（记录可能已被删除）");
+        int added = appendLinks(archive, fresh);
+        syncArchivePointer(archive);
+        log.info("历史档案批量关联扫描件：completionId={}, archiveNo={}, 提交={} 份, 新增={} 份, 操作人={}",
+                archive.getId(), archive.getArchiveNo(), targets.size(), added,
+                completionSupport.currentUsername());
+        return added;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void removeArchiveLink(String id, String archiveId) {
+        CompletionArchive archive = requireArchive(id);
+        String target = trimToNull(archiveId);
+        if (target == null) {
+            throw new JeecgBootException("请选择要取消关联的扫描件");
         }
-        log.info("历史档案关联扫描件：completionId={}, archiveNo={}, archiveId={}, 操作人={}",
-                archive.getId(), archive.getArchiveNo(), archiveId.trim(), completionSupport.currentUsername());
+        if (linkMapper.deletePair(archive.getId(), target) <= 0) {
+            throw new JeecgBootException("该扫描件未关联在本档案下，无需取消");
+        }
+        syncArchivePointer(archive);
+        log.info("历史档案取消单份扫描件关联：completionId={}, archiveNo={}, archiveId={}, 操作人={}",
+                archive.getId(), archive.getArchiveNo(), target, completionSupport.currentUsername());
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void setPrimaryArchive(String id, String archiveId) {
+        CompletionArchive archive = requireArchive(id);
+        String target = trimToNull(archiveId);
+        if (target == null) {
+            throw new JeecgBootException("请选择要设为主扫描件的档案");
+        }
+        RelatedArchiveVO hit = null;
+        for (RelatedArchiveVO item : baseMapper.selectLinkedArchives(archive.getId())) {
+            if (target.equals(item.getId())) {
+                hit = item;
+                break;
+            }
+        }
+        if (hit == null) {
+            throw new JeecgBootException("该扫描件未关联在本档案下，无法设为主扫描件");
+        }
+        // 先全清再标一个（幂等）：历史脏数据里可能有多个 is_primary = 1，只清旧标新的收不干净
+        linkMapper.clearPrimary(archive.getId());
+        linkMapper.markPrimary(hit.getLinkId());
+        syncArchivePointer(archive);
+        log.info("历史档案主扫描件变更：completionId={}, archiveNo={}, 主扫描件={}, 操作人={}",
+                archive.getId(), archive.getArchiveNo(), target, completionSupport.currentUsername());
     }
 
     @Override
@@ -438,16 +518,10 @@ public class CompletionArchiveServiceImpl
         }
 
         String operator = completionSupport.currentUsername();
-        Date updateTime = new Date();
         for (CompletionArchive archive : archives) {
-            // archive_count 是项目归属下扫描件总数，不是本批条数，也不因跨项目指定指针而加一。
-            int archiveCount = countRelatedArchives(archive.getFacilityId(), archive.getCrzdbh());
-            int rows = baseMapper.updateArchiveLink(archive.getId(), targetArchiveId,
-                    archiveCount, operator, updateTime);
-            if (rows <= 0) {
-                throw new JeecgBootException("历史档案「" + archive.getArchiveNo()
-                        + "」关联失败，整批已回滚");
-            }
+            // 1:N 后每条只追加一份关联（已挂过则幂等跳过），主扫描件与份数由 syncArchivePointer 重算。
+            appendLinks(archive, java.util.Collections.singletonList(targetArchiveId));
+            syncArchivePointer(archive);
         }
 
         // 每条保留与单关联相同的操作人/时间及可定位日志；只有整批写完才记成功留痕。
@@ -465,6 +539,123 @@ public class CompletionArchiveServiceImpl
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void unlinkArchive(String id) {
+        CompletionArchive archive = requireArchive(id);
+        int removed = linkMapper.deleteByCompletion(archive.getId());
+        syncArchivePointer(archive);
+        log.info("历史档案取消全部扫描件关联：completionId={}, archiveNo={}, 取消 {} 份, 原主扫描件={}",
+                archive.getId(), archive.getArchiveNo(), removed, archive.getArchiveId());
+    }
+
+    @Override
+    public List<RelatedArchiveVO> queryLinkedArchives(String id) {
+        if (StringUtils.isBlank(id)) {
+            return new ArrayList<>();
+        }
+        List<RelatedArchiveVO> linked = baseMapper.selectLinkedArchives(id);
+        return linked == null ? new ArrayList<>() : linked;
+    }
+
+    // ------------------------------------------------------------------
+    // 关联扫描件的内部工具（1:N）
+    // ------------------------------------------------------------------
+
+    /**
+     * 追加关联（幂等：已挂过的跳过）。
+     *
+     * <p>★ sort_no 按「已有条数 + 本次序号」递增，而不是一律写 0：
+     * 同一批插入的 create_time 常常同毫秒，排序退化成按档案号，
+     * 于是「用户先选的那份」未必成为主扫描件（实测踩过：选 A、B 却把 B 设成了主扫描件）。
+     * 用递增 sort_no 把「先选的排在前面」变成确定行为。
+     *
+     * @return 实际新增的份数
+     */
+    private int appendLinks(CompletionArchive archive, List<String> archiveIds) {
+        if (archiveIds == null || archiveIds.isEmpty()) {
+            return 0;
+        }
+        String operator = completionSupport.currentUsername();
+        Date now = new Date();
+        int sortNo = countLinksOf(archive.getId());
+        int added = 0;
+        for (String archiveId : archiveIds) {
+            if (linkExists(archive.getId(), archiveId)) {
+                continue;
+            }
+            CompletionArchiveLink link = new CompletionArchiveLink()
+                    .setId(IdWorker.getIdStr())
+                    .setCompletionId(archive.getId())
+                    .setArchiveId(archiveId)
+                    .setIsPrimary(0)
+                    .setSortNo(sortNo++)
+                    .setCreateBy(operator)
+                    .setCreateTime(now);
+            added += linkMapper.insert(link);
+        }
+        return added;
+    }
+
+    /** 该历史档案现有的关联行数（含指向已软删档案的行，用于排序基数） */
+    private int countLinksOf(String completionId) {
+        QueryWrapper<CompletionArchiveLink> wrapper = new QueryWrapper<>();
+        wrapper.eq("completion_id", completionId);
+        Long count = linkMapper.selectCount(wrapper);
+        return count == null ? 0 : count.intValue();
+    }
+
+    /**
+     * 把「关联表 → 主扫描件指针 → 份数」三处对齐（每次增删关联后都要调一次）。
+     *
+     * <p>不变式（三个必须同时成立，否则列表筛选、导出、详情会各说各话）：
+     * <ol>
+     *   <li>有效关联（{@code t_archive} 未删除）里**恰好一个** {@code is_primary = 1}；</li>
+     *   <li>{@code t_completion_archive.archive_id} = 那个主扫描件的档案ID（没有关联时为 NULL）；</li>
+     *   <li>{@code t_completion_archive.archive_count} = 有效关联份数。</li>
+     * </ol>
+     *
+     * <p>★ 为什么主扫描件丢了要「自动提升一份」而不是留空：
+     * 主扫描件是列表「扫描件 = 已挂」与导出的取值来源，留空会让一条明明挂了 3 份的
+     * 历史档案在列表里显示「未挂扫描件」，触发「已数字化但未挂扫描件」的假告警。
+     */
+    private void syncArchivePointer(CompletionArchive archive) {
+        String completionId = archive.getId();
+        List<RelatedArchiveVO> valid = baseMapper.selectLinkedArchives(completionId);
+        String operator = completionSupport.currentUsername();
+        Date now = new Date();
+        if (valid == null || valid.isEmpty()) {
+            linkMapper.clearPrimary(completionId);
+            writePointer(completionId, null, 0, operator, now);
+            return;
+        }
+        RelatedArchiveVO primary = null;
+        int primaryCount = 0;
+        for (RelatedArchiveVO item : valid) {
+            if (Integer.valueOf(1).equals(item.getIsPrimary())) {
+                primary = item;
+                primaryCount++;
+            }
+        }
+        if (primary == null) {
+            // 主扫描件被取消（或档案被软删）→ 提升列表里的第一份
+            primary = valid.get(0);
+        }
+        if (primaryCount != 1) {
+            linkMapper.clearPrimary(completionId);
+            linkMapper.markPrimary(primary.getLinkId());
+        }
+        writePointer(completionId, primary.getId(), valid.size(), operator, now);
+    }
+
+    /** 写主扫描件指针 + 份数（行已被并发删除时给出明确报错，不静默成功） */
+    private void writePointer(String completionId, String archiveId, int archiveCount,
+                              String operator, Date now) {
+        int rows = baseMapper.updateArchiveLink(completionId, archiveId, archiveCount, operator, now);
+        if (rows <= 0) {
+            throw new JeecgBootException("关联扫描件失败（记录可能已被删除）");
+        }
+    }
+
+    /** 取档案并校验存在 */
+    private CompletionArchive requireArchive(String id) {
         if (StringUtils.isBlank(id)) {
             throw new JeecgBootException("缺少档案ID");
         }
@@ -472,15 +663,41 @@ public class CompletionArchiveServiceImpl
         if (archive == null) {
             throw new JeecgBootException("档案不存在或已被删除");
         }
-        // archiveId 传 null 即为取消关联（显式 SQL 能写 NULL）
-        int rows = baseMapper.updateArchiveLink(archive.getId(), null,
-                countRelatedArchives(archive.getFacilityId(), archive.getCrzdbh()),
-                completionSupport.currentUsername(), new Date());
-        if (rows <= 0) {
-            throw new JeecgBootException("取消关联失败（记录可能已被删除）");
+        return archive;
+    }
+
+    /** 校验「要关联的扫描件」存在且未删除，返回去空白后的 id */
+    private String requireLinkableArchive(String archiveId) {
+        String target = trimToNull(archiveId);
+        if (target == null) {
+            throw new JeecgBootException("请选择要关联的扫描件档案");
         }
-        log.info("历史档案取消关联扫描件：completionId={}, archiveNo={}, 原 archiveId={}",
-                archive.getId(), archive.getArchiveNo(), archive.getArchiveId());
+        if (baseMapper.countArchiveById(target) <= 0) {
+            throw new JeecgBootException("档案不存在或已被删除，无法关联");
+        }
+        return target;
+    }
+
+    /** 去空、去重（保持提交顺序） */
+    private List<String> normalizeArchiveIds(List<String> ids) {
+        Set<String> unique = new LinkedHashSet<>();
+        if (ids != null) {
+            for (String id : ids) {
+                String value = trimToNull(id);
+                if (value != null) {
+                    unique.add(value);
+                }
+            }
+        }
+        return new ArrayList<>(unique);
+    }
+
+    /** 这条历史档案是否已经挂了这份扫描件（幂等判据，靠 uk_cal_pair 兜底） */
+    private boolean linkExists(String completionId, String archiveId) {
+        QueryWrapper<CompletionArchiveLink> wrapper = new QueryWrapper<>();
+        wrapper.eq("completion_id", completionId).eq("archive_id", archiveId);
+        Long count = linkMapper.selectCount(wrapper);
+        return count != null && count > 0;
     }
 
     // ==================================================================
@@ -535,19 +752,9 @@ public class CompletionArchiveServiceImpl
         if (facilityId == null && crzdbh == null && archiveId == null) {
             return new ArrayList<>();
         }
-        // 跨项目指定的扫描件也必须回显；archive_count 仍只按项目关联口径另算，不在这里加一。
+        // 跨项目指定的扫描件也必须回显（候选列表只用于挑档案，不参与份数统计）
         List<RelatedArchiveVO> archives = baseMapper.selectRelatedArchives(facilityId, crzdbh, archiveId, limit);
         return archives == null ? new ArrayList<>() : archives;
-    }
-
-    /** 关联扫描件数（冗余列 archive_count 的取值；两边都空时为 0，不查库） */
-    private int countRelatedArchives(String facilityId, String crzdbh) {
-        String fid = trimToNull(facilityId);
-        String crzdbhValue = trimToNull(crzdbh);
-        if (fid == null && crzdbhValue == null) {
-            return 0;
-        }
-        return baseMapper.countRelatedArchives(fid, crzdbhValue);
     }
 
     private int resolveArchiveLimit(Integer limit) {

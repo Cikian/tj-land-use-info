@@ -2,7 +2,7 @@ import {
   javaGetAction,
   javaPostAction,
   javaHttpAction,
-  javaDeleteAction,
+  javaDeleteAction
 } from '@/api/manageJava'
 
 /**
@@ -29,6 +29,8 @@ export const archiveCategoryUrl = {
   add: '/land/archive/category/add',
   edit: '/land/archive/category/edit',
   delete: '/land/archive/category/delete',
+  impact: '/land/archive/category/impact',
+  deleteWithMigrate: '/land/archive/category/deleteWithMigrate',
   sort: '/land/archive/category/sort',
   status: '/land/archive/category/status'
 }
@@ -67,9 +69,28 @@ export function editArchiveCategory (data) {
   return javaHttpAction(archiveCategoryUrl.edit, data, 'put')
 }
 
-/** 移除类别（后端含「有子类别 / 有档案」前置校验） */
+/** 移除类别（后端含「有子类别 / 有档案」前置校验；页面改用 deleteArchiveCategoryWithMigrate） */
 export function deleteArchiveCategory (id) {
   return javaDeleteAction(archiveCategoryUrl.delete, { id })
+}
+
+/**
+ * 类别影响范围：整棵子树下的子类别数 / 卷内文件数 / 涉及案卷数（移除 / 合并弹窗用）
+ * @param {string} id
+ */
+export function queryArchiveCategoryImpact (id) {
+  return javaGetAction(archiveCategoryUrl.impact, { id })
+}
+
+/**
+ * 迁移并移除（「移除」「合并到…」的统一入口）。
+ * 后端把整棵子树的卷内文件改挂到 targetCategoryId，再逻辑删除整棵子树；
+ * 子树下没有文件时 targetCategoryId 可以不传。
+ *
+ * @param {{id: string, targetCategoryId?: string}} data
+ */
+export function deleteArchiveCategoryWithMigrate (data) {
+  return javaPostAction(archiveCategoryUrl.deleteWithMigrate, data)
 }
 
 /**
@@ -97,6 +118,8 @@ export default {
   addArchiveCategory,
   editArchiveCategory,
   deleteArchiveCategory,
+  queryArchiveCategoryImpact,
+  deleteArchiveCategoryWithMigrate,
   sortArchiveCategory,
   changeArchiveCategoryStatus
 }

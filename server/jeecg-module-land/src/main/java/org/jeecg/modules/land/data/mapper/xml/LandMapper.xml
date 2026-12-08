@@ -33,6 +33,23 @@
         SELECT COUNT(1) FROM `t_land` WHERE `del_flag` = 0
     </select>
 
+    <!--
+      列表页「配套数」列：按出让宗地编号批量分组统计（一页一次，避免 N+1）。
+      ★ 软删口径 COALESCE(f.delFlag,'0')='0' 必须带上：配套表的软删列是驼峰 delFlag、
+        且没有 @TableLogic，手写 SQL 不会自动补条件（漏了会把已移除的配套也算进来）。
+        ↑ 上面 selectOptions 那行子查询正是漏了这个条件，已登记为差异 D-605
+          （见《新旧系统差异清单》「宗地下拉的配套项目数量未过滤软删」）；
+          那条要改就单独改，本查询按「与『有无配套』筛选同口径」写成正确的一版。
+    -->
+    <select id="selectFacilityCountByCodes" resultType="java.util.Map">
+        SELECT f.`crzdbh` AS crzdbh, COUNT(1) AS num
+        FROM `t_supporting_facilities` f
+        WHERE COALESCE(f.`delFlag`, '0') = '0'
+          AND f.`crzdbh` IN
+        <foreach collection="codes" item="code" open="(" separator="," close=")">#{code}</foreach>
+        GROUP BY f.`crzdbh`
+    </select>
+
     <!-- 数据版本：全表 MAX(update_time)。不过滤 del_flag——移除/恢复也会刷新
          该行 update_time，概览缓存必须随之失效，否则回收站里删掉的地块还在图上 -->
     <select id="selectMaxUpdateTime" resultType="java.util.Date">

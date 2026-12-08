@@ -48,8 +48,10 @@ export const completionUrl = {
   relatedArchives: '/land/archive/completion/relatedArchives',
   archivePick: '/land/archive/completion/archive/pick',
   linkArchive: '/land/archive/completion/linkArchive',
+  linkArchives: '/land/archive/completion/linkArchives',
   linkArchiveBatch: '/land/archive/completion/linkArchiveBatch',
   unlinkArchive: '/land/archive/completion/unlinkArchive',
+  primaryArchive: '/land/archive/completion/primaryArchive',
   exportXls: '/land/archive/completion/exportXls'
 }
 
@@ -140,9 +142,22 @@ export function pickArchives (params) {
   return javaGetAction(completionUrl.archivePick, params || {})
 }
 
-/** 关联扫描件（只写本模块的 archiveId / archiveCount，不改档案表） */
+/**
+ * 关联扫描件（追加一份，1:N；已挂过则幂等跳过）。
+ * 首次关联自动成为主扫描件 —— 主扫描件指针与份数由后端维护，前端不传。
+ */
 export function linkCompletionArchive (id, archiveId) {
   return javaPostAction(withQuery(completionUrl.linkArchive, { id, archiveId }), {})
+}
+
+/**
+ * ★ 一条历史档案一次追加多份扫描件（1:N 的主入口）。
+ * 后端参数是 `@RequestParam` 的逗号分隔串，所以走 query string；
+ * 返回 result = 实际新增份数（已挂过的跳过，不报错）。
+ */
+export function linkCompletionArchives (id, archiveIds) {
+  const ids = Array.isArray(archiveIds) ? archiveIds.join(',') : archiveIds
+  return javaPostAction(withQuery(completionUrl.linkArchives, { id, archiveIds: ids }), {})
 }
 
 /** 多条历史档案批量关联到同一扫描件；后端整批成功或整批回滚 */
@@ -150,9 +165,17 @@ export function linkCompletionArchivesBatch (ids, archiveId) {
   return javaPostAction(completionUrl.linkArchiveBatch, { ids, archiveId })
 }
 
-/** 取消关联（只清本模块的指针，不删除档案本身） */
-export function unlinkCompletionArchive (id) {
-  return javaPostAction(withQuery(completionUrl.unlinkArchive, { id }), {})
+/**
+ * 取消关联。
+ * 传 archiveId = 只取消这一份（1:N 的常规用法）；不传 = 取消全部（兼容旧语义）。
+ */
+export function unlinkCompletionArchive (id, archiveId) {
+  return javaPostAction(withQuery(completionUrl.unlinkArchive, { id, archiveId }), {})
+}
+
+/** 设为主扫描件（同一时刻只有一份；主扫描件被取消时后端会自动提升下一份） */
+export function setPrimaryCompletionArchive (id, archiveId) {
+  return javaPostAction(withQuery(completionUrl.primaryArchive, { id, archiveId }), {})
 }
 
 /**

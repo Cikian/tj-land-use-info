@@ -16,14 +16,8 @@
   <div class="escalation-audit">
     <!-- ============ 页头 ============ -->
     <header class="escalation-audit__head">
-      <div class="escalation-audit__head-text">
-        <h2 class="escalation-audit__title">审核意见登记</h2>
-        <p class="escalation-audit__desc">
-          <screen-icon name="info" :size="13" />
-          流程在线下办理，此处仅登记论证结论与审核意见。意见记录只增不改不删（可追溯），
-          登记意见<strong>不会</strong>自动推进办理状态；如需同步状态，请在右栏选择「同时更新办理状态」。
-        </p>
-      </div>
+      <h2 class="escalation-audit__title">审核意见登记</h2>
+      <p class="escalation-audit__desc">流程线下办理，此处仅登记意见与结论</p>
 
       <div class="escalation-audit__head-actions">
         <screen-select
@@ -57,12 +51,7 @@
           <screen-button size="sm" icon="search" @click="handleSearchProject">查询</screen-button>
         </div>
 
-        <screen-empty
-          v-if="!projects.length && !projectLoading"
-          size="sm"
-          text="没有匹配的项目"
-          description="换个关键字或清空办理状态筛选试试"
-        />
+        <screen-empty v-if="!projects.length && !projectLoading" size="sm" text="没有匹配的项目" />
 
         <ul v-else class="escalation-audit__projects">
           <li v-for="item in projects" :key="item.id">
@@ -107,12 +96,7 @@
           </screen-button>
         </template>
 
-        <screen-empty
-          v-if="!current"
-          text="请从左侧选择一个项目"
-          description="选中后这里会显示项目信息、材料与历史意见"
-          bordered
-        />
+        <screen-empty v-if="!current" text="请选择左侧项目" bordered />
 
         <screen-loading
           v-else
@@ -143,9 +127,7 @@
           <section class="escalation-audit__block">
             <h4 class="escalation-audit__block-title">
               提级论证材料
-              <span class="escalation-audit__block-hint">
-                共 {{ current.materialCount || 0 }} 个，可下载 / 预览
-              </span>
+              <span class="escalation-audit__block-hint">共 {{ current.materialCount || 0 }} 个</span>
             </h4>
             <escalation-material-table ref="materialTable" :project-id="current.id" disabled />
           </section>
@@ -153,17 +135,10 @@
           <section class="escalation-audit__block">
             <h4 class="escalation-audit__block-title">
               审核意见记录
-              <span class="escalation-audit__block-hint">
-                时间倒序 · 只增不改不删，共 {{ records.length }} 条
-              </span>
+              <span class="escalation-audit__block-hint">共 {{ records.length }} 条</span>
             </h4>
 
-            <screen-empty
-              v-if="!records.length"
-              size="sm"
-              text="该项目还没有登记过审核意见"
-              description="在右栏填写意见正文后点「保存登记」"
-            />
+            <screen-empty v-if="!records.length" size="sm" text="还没有登记过审核意见" />
 
             <ul v-else class="escalation-audit__records">
               <li v-for="item in records" :key="item.id" class="escalation-audit__record">
@@ -205,12 +180,7 @@
           <span v-if="current" class="escalation-audit__count">{{ current.projectNo }}</span>
         </template>
 
-        <screen-empty
-          v-if="!current"
-          text="请先从左侧选择项目"
-          description="登记面板会关联到选中的项目"
-          bordered
-        />
+        <screen-empty v-if="!current" text="请选择左侧项目" bordered />
 
         <escalation-record-panel
           v-else
@@ -480,42 +450,31 @@ export default {
   &__head {
     flex: 0 0 auto;
     display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: var(--screen-space-4);
+    align-items: center;
+    gap: var(--screen-space-3);
     flex-wrap: wrap;
-    padding: var(--screen-space-3) var(--screen-space-4);
+    padding: var(--screen-space-2) var(--screen-space-4);
     background: var(--screen-panel-bg);
     border: 1px solid var(--screen-border);
     border-radius: var(--screen-radius);
     box-shadow: var(--screen-shadow-inset);
   }
 
-  &__head-text {
-    min-width: 0;
-  }
-
   &__title {
-    margin: 0 0 4px;
+    flex: none;
+    margin: 0;
     font-size: var(--screen-font-lg);
     font-weight: 500;
     color: var(--screen-text);
   }
 
+  /* 一句话交代口径；margin-right: auto 把筛选与刷新推到右侧，不需要额外占位元素 */
   &__desc {
-    display: flex;
-    align-items: flex-start;
-    gap: 6px;
-    margin: 0;
-    max-width: 860px;
+    flex: 0 1 auto;
+    margin: 0 auto 0 0;
     font-size: var(--screen-font-xs);
-    line-height: 1.7;
-    color: var(--screen-text-sub);
-
-    strong {
-      color: var(--screen-warning);
-      font-weight: 500;
-    }
+    color: var(--screen-text-mute);
+    .screen-ellipsis();
   }
 
   &__head-actions {

@@ -330,7 +330,12 @@
             </choose>
           )
         ORDER BY a.`archive_year` DESC, a.`archive_no` DESC
-        <if test="limit != null">
+        <!--
+          ★ limit 的「不限量」口径是 **null 或 0**，必须同时判 `&gt; 0`。
+            只判 `!= null` 时，Service 传 0（详情接口的「取消 LIMIT」）会拼出 `LIMIT 0`，
+            SQL 合法但**一行都不返回** —— 详情里的「关联档案」因此恒为空。
+        -->
+        <if test="limit != null and limit &gt; 0">
             LIMIT #{limit}
         </if>
     </select>
@@ -382,7 +387,8 @@
                  OR a.`ptxmmc` LIKE CONCAT('%', #{keyword}, '%'))
         </if>
         ORDER BY a.`archive_year` DESC, a.`archive_no` DESC
-        <if test="limit != null">
+        <!-- 同 selectRelatedArchives：0 = 不限量，不能拼成 LIMIT 0 -->
+        <if test="limit != null and limit &gt; 0">
             LIMIT #{limit}
         </if>
     </select>

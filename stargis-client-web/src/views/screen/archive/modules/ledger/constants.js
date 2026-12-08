@@ -99,6 +99,26 @@ export const MATERIAL_TOTAL = LEDGER_MATERIALS_FALLBACK.length
 export const HANDOVER_MATERIAL_KEYS = ['hasDlyjd', 'hasYhxy', 'hasYjwj']
 
 /**
+ * ★「状态与资料矛盾」的两种口径（后端查询参数 materialConflict 的取值）。
+ *
+ * 为什么要有这个下拉：行内那行黄色小字**只覆盖当前这一页** ——
+ * 翻到第 2 页就看不到，也没法知道一共多少条、更导不出来。
+ * 把判定交给后端 WHERE 之后，列表 / 统计 / 导出用的是全库口径，
+ * 点一下就能把「状态已移交、凭证没归集」的台账一条不落地列全。
+ */
+export const MATERIAL_CONFLICT_OPTIONS = [
+  { value: 'handover', label: '已移交缺移交凭证' },
+  { value: 'acceptance', label: '已验收缺竣工验收报告' }
+]
+
+/** materialConflict 取值 → 中文（列表标题栏的「当前筛选」与筛选芯片共用） */
+export const MATERIAL_CONFLICT_LABELS = {
+  handover: '已移交缺移交凭证',
+  acceptance: '已验收缺竣工验收报告',
+  any: '状态资料矛盾'
+}
+
+/**
  * 把接口返回的资料定义归一化（排序 + 补齐缺省字段）。
  * @param {Array} list 后端 /land/archive/ledger/materials 的 result
  * @returns {Array} 归一化后的资料定义；入参为空时返回本地兜底列表
@@ -164,12 +184,40 @@ export function materialLabel (key, materials) {
   return hit ? hit.label : key
 }
 
+/** 该台账缺了哪几类「移交凭证」（只对状态「已移交」有意义） */
+export function missingHandoverMaterials (record) {
+  if (!record) return []
+  return HANDOVER_MATERIAL_KEYS.filter((key) => Number(record[key]) !== 1)
+}
+
+/**
+ * 该台账的「状态与资料矛盾」口径（返回 materialConflict 的取值，无矛盾返回空串）。
+ *
+ * ★ 这是**前端与后端共用的同一套判定**：
+ *   这里返回的键，与后端 {@code materialConflict=} 参数筛出来的行必须完全一致
+ *   （SQL 见 RoadAcceptanceLedgerMapper.xml 的 queryWhere，条数见 LedgerStatVO）。
+ *   三条规则里只有前两条算「资料未归集」，所以只有它们进筛选：
+ *     1. 已移交 + 移交单/养护协议/移交文件缺 → handover
+ *     2. 已验收 + 没有竣工验收报告          → acceptance
+ *     3. 反过来（有移交文件、状态却没跟上）→ **不进筛选**：那是「状态漏改」，
+ *        不是「资料没归集」，混进同一个筛选项会让计数说不清是哪一类问题。
+ */
+export function materialConflictKey (record) {
+  if (!record) return ''
+  if (record.status === '已移交' && missingHandoverMaterials(record).length) return 'handover'
+  if (record.status === '已验收' && Number(record.hasYsbg) !== 1) return 'acceptance'
+  return ''
+}
+
 /**
  * 资料与状态的一致性检查（返回提示语，无问题时返回空串）。
  *
  * ★ 只做「提示」，不做硬校验：台账的验收与移交都是线下办完才回系统登记，
  * 资料扫描件往往滞后于状态（现实里常见「先移交、后补资料」），
  * 因此不能在保存时阻断，只在列表与详情上给一条黄色提示，让中心一眼看出还要补什么。
+ *
+ * ★ 提示的**范围**只有当前这一页（本函数只看一行）。
+ *   要「一条不落地认全」，用列表标题栏的「状态资料矛盾」芯片（后端全库口径）。
  *
  * 三条规则：
  *  1. 状态「已移交」但移交类资料（移交单/养护协议/移交文件）未归集齐 → 提示缺哪些；
@@ -179,13 +227,12 @@ export function materialLabel (key, materials) {
 export function statusMaterialWarning (record, materials) {
   if (!record) return ''
   const status = record.status
-  if (status === '已移交') {
-    const missing = HANDOVER_MATERIAL_KEYS.filter((key) => Number(record[key]) !== 1)
-    if (missing.length) {
-      return `状态为「已移交」，但「${missing.map((key) => materialLabel(key, materials)).join('、')}」尚未归集`
-    }
+  const conflict = materialConflictKey(record)
+  if (conflict === 'handover') {
+    const missing = missingHandoverMaterials(record)
+    return `状态为「已移交」，但「${missing.map((key) => materialLabel(key, materials)).join('、')}」尚未归集`
   }
-  if (status === '已验收' && Number(record.hasYsbg) !== 1) {
+  if (conflict === 'acceptance') {
     return '状态为「已验收」，但「竣工验收报告」尚未归集'
   }
   if (status !== '已移交' && Number(record.hasYjwj) === 1) {

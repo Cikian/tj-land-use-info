@@ -138,21 +138,25 @@
             {{ selected.status === 1 ? '停用' : '启用' }}
           </screen-button>
 
-          <screen-popconfirm
-            :title="deleteTitle"
-            :description="deleteDisabledReason"
-            width="300"
-            @confirm="handleDelete"
+          <!--
+            「移除」与「合并到…」是同一个后端动作（迁移文件 + 删整棵子树），只是说法不同；
+            有文件时弹窗里必须选目标类别，不再要求用户先去档案维护逐个文件改类别。
+          -->
+          <screen-button
+            size="sm"
+            icon="swap"
+            @click="handleMigrate('merge')"
           >
-            <screen-button
-              type="danger"
-              size="sm"
-              icon="trash"
-              :disabled="!!deleteDisabledReason"
-            >
-              移除
-            </screen-button>
-          </screen-popconfirm>
+            合并到…
+          </screen-button>
+          <screen-button
+            type="danger"
+            size="sm"
+            icon="trash"
+            @click="handleMigrate('remove')"
+          >
+            移除
+          </screen-button>
         </template>
       </template>
 
@@ -231,6 +235,7 @@
     </screen-panel>
 
     <category-form-modal ref="formModal" @ok="loadTree" />
+    <category-migrate-modal ref="migrateModal" @ok="handleMigrated" />
   </div>
 </template>
 
@@ -245,15 +250,14 @@ import {
   ScreenEmpty,
   ScreenDescriptions,
   ScreenDataTable,
-  ScreenPopconfirm,
   ScreenIcon
 } from '@/components/screen'
 import { toast } from '@/components/screen/toast'
 import CategoryFormModal from './CategoryFormModal.vue'
+import CategoryMigrateModal from './CategoryMigrateModal.vue'
 import {
   queryArchiveCategoryTree,
   editArchiveCategory,
-  deleteArchiveCategory,
   sortArchiveCategory,
   changeArchiveCategoryStatus
 } from '@/api/land/archiveCategory'
@@ -328,9 +332,9 @@ export default {
     ScreenEmpty,
     ScreenDescriptions,
     ScreenDataTable,
-    ScreenPopconfirm,
     ScreenIcon,
-    CategoryFormModal
+    CategoryFormModal,
+    CategoryMigrateModal
   },
   data () {
     return {
@@ -428,19 +432,6 @@ export default {
     },
     isFiltering () {
       return !!this.keyword || this.statusFilter !== 'all'
-    },
-    /** 移除前的阻塞原因：有子类别或有档案时不建议直接删（后端也会拒绝） */
-    deleteDisabledReason () {
-      if (!this.selected) return ''
-      if (this.childCount) return `该类别下存在 ${this.childCount} 个子类别，请先移除子类别`
-      const count = this.selected.archiveCount
-      if (count) return `该类别及子类下存在 ${count} 个档案文件，无法移除`
-      return ''
-    },
-    deleteTitle () {
-      if (!this.selected) return ''
-      const name = this.selected.fullPathName || this.selected.name
-      return `确定移除类别「${name}」吗？`
     },
     detailItems () {
       const node = this.selected || {}
@@ -715,21 +706,17 @@ export default {
       this.$refs.formModal.show(record, null)
     },
 
-    handleDelete () {
-      if (!this.selected) return
-      if (this.deleteDisabledReason) {
-        toast.warning(this.deleteDisabledReason)
+    /** 移除 / 合并走迁移弹窗：子树内有文件时选目标类别，后端一次迁移 + 删整棵子树 */
+    handleMigrate (mode) {
+      if (!this.selected) {
+        toast.warning('请先选择类别')
         return
       }
-      deleteArchiveCategory(this.selected.id).then((res) => {
-        if (!res || !res.success) {
-          toast.error((res && res.message) || '移除失败')
-          return
-        }
-        toast.success(res.message || '移除成功')
-        this.selectedKeys = []
-        this.loadTree()
-      })
+      this.$refs.migrateModal.open(this.selected, mode)
+    },
+    handleMigrated () {
+      this.selectedKeys = []
+      this.loadTree()
     },
 
     handleToggleStatus () {

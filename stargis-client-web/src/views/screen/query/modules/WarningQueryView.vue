@@ -2,11 +2,12 @@
   <!--
     WarningQueryView 预警信息查询（查询统计页第 4 个页签，契约 §6.1）
     ===============================================================
-    三段式（自上而下）：
-      筛选条     预警分类 / 等级 / 行政区划 / 地块名称 / 配套项目 / 宗地编号 / 关键词
-                 + 查询 · 重置 · 重新计算 · 导出          （WarningFilterBar）
-      四色统计卡 蓝 / 黄 / 橙 / 红 + 合计                （WarningSummaryCards）
-      结果表     分页 + 行内「查看」开详情               （WarningResultPanel + WarningDetailModal）
+    版式与另外三个页签一致（左右下三块抽屉，见 QuerySplitLayout）：
+      右抽屉     筛选条（预警分类 / 等级 / 行政区划 / 地块名称 / 配套项目 /
+                 宗地编号 / 关键词 + 查询 · 重置 · 重新计算 · 导出）
+                 下面是四色统计卡（WarningSummaryCards）
+      底抽屉     结果表（WarningResultPanel + 行内「查看」开详情）
+      中间       留白给地图
 
     ★ 为什么列表与统计**永远一起发、用同一个条件对象**：
       两次调用各拼一次条件，稍有差异就会出现「表格 12 条、统计说 15 条」这种
@@ -16,51 +17,61 @@
     ★ 为什么统计卡不在 ScreenPanel 里：它是「抬头数字」，四张卡自带玻璃底
       （.screen-glass），再套一层面板会出现双层描边与双份内边距。
 
-    ★ pointer-events：本组件不是铺满画布的容器，它挂在 `query/index.vue` 的
-      `__body`（那里已显式 `pointer-events: auto`）里，所以这里不再改命中测试。
-      新增铺满画布的层时请回看 components/screen/README.md 第 6 节第 4 条。
+    ★ pointer-events：本组件不是铺满画布的容器（铺满画布的是 QuerySplitLayout
+      的定位根，那里已 `pointer-events: none`）——右抽屉与底抽屉各自 `stage-hit`
+      打开命中测试，中间那片留给地图。新增铺满画布的层时请回看
+      components/screen/README.md 第 6 节第 4 条。
   -->
-  <div class="warning-query">
-    <warning-filter-bar
-      ref="filterBar"
-      class="warning-query__filter"
-      :level-options="levelOptions"
-      :type-options="typeOptions"
-      :loading="loading"
-      :recalc-loading="recalcLoading"
-      :export-disabled="!pagination.total"
-      @search="handleSearch"
-      @recalc="handleRecalc"
-      @export="handleExport"
-    />
+  <query-split-layout class="warning-query" dock-title="预警结果">
+    <template #condition>
+      <warning-filter-bar
+        ref="filterBar"
+        class="warning-query__filter"
+        :level-options="levelOptions"
+        :type-options="typeOptions"
+        :loading="loading"
+        :recalc-loading="recalcLoading"
+        :export-disabled="!pagination.total"
+        @search="handleSearch"
+        @recalc="handleRecalc"
+        @export="handleExport"
+      />
+    </template>
 
-    <warning-summary-cards
-      class="warning-query__summary"
-      :by-level="byLevel"
-      :total="summary.total"
-      :calc-time="summary.calcTime"
-      :loading="loading"
-    />
+    <!-- ---------- 预警统计（底抽屉标题行） ---------- -->
+    <template #dock-extra>
+      <warning-summary-cards
+        strip
+        :by-level="byLevel"
+        :total="summary.total"
+        :calc-time="summary.calcTime"
+        :loading="loading"
+      />
+    </template>
 
-    <warning-result-panel
-      class="warning-query__result"
-      :rows="rows"
-      :loading="loading"
-      :total="pagination.total"
-      :page-no="pagination.current"
-      :page-size="pagination.pageSize"
-      :page-size-options="pageSizeOptions"
-      @page-change="handlePageChange"
-      @refresh="loadAll()"
-      @open-detail="handleOpenDetail"
-    />
+    <!-- ---------- 结果表（底抽屉） ---------- -->
+    <template #result>
+      <warning-result-panel
+        class="warning-query__result"
+        plain
+        :rows="rows"
+        :loading="loading"
+        :total="pagination.total"
+        :page-no="pagination.current"
+        :page-size="pagination.pageSize"
+        :page-size-options="pageSizeOptions"
+        @page-change="handlePageChange"
+        @refresh="loadAll()"
+        @open-detail="handleOpenDetail"
+      />
+    </template>
 
     <warning-detail-modal
       :visible="detailVisible"
       :row="detailRow"
       @close="detailVisible = false"
     />
-  </div>
+  </query-split-layout>
 </template>
 
 <script>
@@ -76,6 +87,7 @@ import WarningDetailModal from './warning/WarningDetailModal.vue'
 import WarningFilterBar from './warning/WarningFilterBar.vue'
 import WarningResultPanel from './warning/WarningResultPanel.vue'
 import WarningSummaryCards from './warning/WarningSummaryCards.vue'
+import QuerySplitLayout from './QuerySplitLayout.vue'
 import {
   WARNING_DEFAULT_PAGE_SIZE,
   WARNING_PAGE_SIZE_OPTIONS,
@@ -85,6 +97,7 @@ import {
 export default {
   name: 'WarningQueryView',
   components: {
+    QuerySplitLayout,
     WarningDetailModal,
     WarningFilterBar,
     WarningResultPanel,
@@ -281,28 +294,19 @@ export default {
 @import '~@/components/screen/styles/screen-mixins.less';
 
 /*
-  纵向三段：筛选条 / 四色卡 / 结果表。
-  ★ 结果表用 flex: 1 1 0 吃掉剩余空间（定死高度在 1080p 与 1440p 上必有一边难看），
-    与前三个页签的分布完全一致，切页签时版面不会跳。
+  右抽屉只有筛选条，底抽屉是「预警统计条（标题行）+ 结果表」。
+  ★ 筛选条 `flex: 1 1 0` 独占整块抽屉高度：7 个条件两列排，仍可能要滚动，
+    但比「四色卡再抢一块」宽裕得多（理由同 StatQueryView）。
 */
 .warning-query {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  height: 100%;
-  min-height: 0;
-
   &__filter {
-    flex: 0 0 auto;
-  }
-
-  &__summary {
-    flex: 0 0 auto;
-  }
-
-  &__result {
     flex: 1 1 0;
-    min-height: 220px;
+    min-height: 0;
   }
+
+  /*
+   * 结果面板的尺寸由它自己声明（WarningResultPanel 的 `.warning-result` 铺满底抽屉槽位），
+   * 这里不再写 flex / height（理由同 StatQueryView）。
+   */
 }
 </style>

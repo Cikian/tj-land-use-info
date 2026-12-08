@@ -98,6 +98,18 @@
       <div class="attach-upload__tree-head">
         <span class="attach-upload__tree-title">材料目录</span>
         <span class="attach-upload__tree-hint">{{ treeHint }}</span>
+        <!--
+          ★ 压缩包解压开关：默认**关**（需求口径「解压与否在上传时可选，默认不解压」）。
+            勾上后，上传 zip / rar / 7z 时会把包里的文件摊到所点的那个材料类型下；
+            压缩包本身不留（解压失败或一个文件都没解出来时才按普通文件保留）。
+        -->
+        <a-checkbox
+          v-model="unzipArchive"
+          class="attach-upload__unzip"
+          :disabled="busy"
+          :title="'勾选后，上传 zip / rar / 7z 会解压到所点的材料类型下；不勾选则按普通文件保存'">
+          解压压缩包
+        </a-checkbox>
       </div>
 
       <p v-if="!bizId" class="attach-upload__placeholder">
@@ -250,6 +262,7 @@
     saveAttachmentMeta,
     uploadFileBytes
   } from '@/api/land/attachment'
+  import { extractArchive, isArchiveFile, describeSkipped } from '@/api/land/archiveExtract'
   import { BIZ_TYPE_REQUIRED_OPTIONS } from '@/api/land/dataRecycle'
 
   /** 允许的扩展名（与后端白名单同源口径；这里只用于文件框的 accept 提示与前端预校验） */
@@ -352,6 +365,11 @@
         percent: 0,
         /** 主动中止标记：用户在上传中途关闭弹窗时置真，step 循环据此停下 */
         batchAborted: false,
+        /**
+         * 上传压缩包时是否解压（默认关 —— 需求口径「可选，默认不解压」）。
+         * 勾上后 zip / rar / 7z 会被摊成单个文件挂到所点的材料类型下。
+         */
+        unzipArchive: false,
         justUploaded: {},
         /** 本次会话刚上传成功的附件 id（用于在服务端记录上标「刚刚上传」） */
         recentIds: {},
@@ -484,6 +502,8 @@
         this.collapsed = []
         this.resetPickState()
         this.batchAborted = false
+        // 解压开关跟着谁用谁决定：每次打开都回到「不解压」，避免上一次的勾选被静默带进来
+        this.unzipArchive = false
         this.justUploaded = {}
         this.recentIds = {}
         this.doneCount = 0
@@ -841,6 +861,7 @@
         const total = pending.length
         const failed = []
         let ok = 0
+        let done = 0
         this.uploadingType = typeCode
         this.batchRunning = true
         this.pendingType = ''
@@ -866,6 +887,8 @@
               this.errorMessage = `成功 ${ok} 个，失败 ${failed.length} 个：` +
                 failed.slice(0, 5).join('；') + (failed.length > 5 ? ' 等' : '')
             } else if (ok > 0) {
+              // ★ 解压场景下 ok 是「登记成功的文件数」，与选中的压缩包个数不同
+              //   （一个包里可能解出 12 个），提示按文件数说才符合用户看到的结果
               this.errorMessage = ''
               this.$message.success(`已上传 ${ok} 个文件`)
               this.$emit('ok')
@@ -874,33 +897,109 @@
             this.loadTree(true)
             return
           }
-          this.uploadOne(file, typeCode).then(success => {
-            if (success) {
-              ok += 1
+          this.uploadOne(file, typeCode).then(count => {
+            if (count > 0) {
+              ok += count
             } else {
               failed.push(`${file.name}（附件登记未返回记录）`)
             }
-            // 进度按「已完成份数 / 本批总数」推进：上传接口没有字节级进度可给
-            this.percent = Math.round(((ok + failed.length) / total) * 100)
           }).catch(e => {
             // 保留落盘/登记接口的真实原因；统一吞成“失败”会让权限与目录问题无法定位。
             failed.push(`${file.name}（${(e && e.message) || '上传失败'}）`)
-            this.percent = Math.round(((ok + failed.length) / total) * 100)
-          }).then(step)
+          }).then(() => {
+            // 进度按「已处理的选中文件数 / 本批总数」推进：上传接口没有字节级进度可给
+            done += 1
+            this.percent = Math.round((done / total) * 100)
+            step()
+          })
         }
         step()
       },
 
-      /** 单份文件：落盘 → 登记，并把成功的那条就地显示在对应类型下 */
+      /**
+       * 单份文件：落盘 → 登记，并把成功的那条就地显示在对应类型下。
+       *
+       * <p>★ 勾了「解压压缩包」且这份是 zip/rar/7z 时走解压：包里每个文件单独登记成一条附件，
+       * 压缩包本身**不登记**（业务口径：解压成功不留压缩包）。解压失败或一个都没解出来时
+       * 反过来 —— 压缩包按普通文件保存，绝不让用户选中的文件凭空消失。
+       *
+       * @returns {Promise<number>} 本次成功登记的文件数（0 = 什么都没登记上）
+       */
       uploadOne (file, typeCode) {
         return uploadFileBytes(file, buildUploadBiz(this.bizType)).then(uploaded => {
+          if (this.unzipArchive && isArchiveFile(file.name)) {
+            return this.extractAndRegister(file, typeCode, uploaded.storePath)
+          }
           return this.saveMeta(file, typeCode, uploaded.storePath).then(record => {
             if (record) {
               this.upsertRecent(typeCode, record)
             }
-            return !!record
+            return record ? 1 : 0
           })
         })
+      },
+
+      /**
+       * 解压 → 逐个登记。
+       *
+       * @returns {Promise<number>} 解出并登记成功的文件数；走「保留压缩包」分支时返回 1
+       */
+      extractAndRegister (file, typeCode, storePath) {
+        return extractArchive(storePath, file.name).then(res => {
+          const payload = (res && res.success && res.result) || {}
+          const items = payload.files || []
+          if (!items.length) {
+            // 空包 / 全被白名单挡掉 / 接口返回失败：交给下面的 catch 走「保留压缩包」
+            throw new Error((res && res.message) || '压缩包内没有可解压的文件')
+          }
+          return this.saveExtractedFiles(items, typeCode).then(stat => {
+            const parts = []
+            if (stat.failed) {
+              parts.push(`${stat.failed} 个文件登记失败`)
+            }
+            const skippedText = describeSkipped(payload.skipped)
+            if (skippedText) {
+              parts.push(skippedText)
+            }
+            // 解压后登记失败/跳过都要说清楚：用户只看到「少了几份」会以为系统吞了文件
+            this.errorMessage = parts.length ? `「${file.name}」：${parts.join('，')}` : ''
+            return stat.ok
+          })
+        }).catch(e => {
+          // ★ 解压失败不能让文件消失：把压缩包本身登记成一条附件，并如实报告原因
+          const reason = (e && e.message) || '解压失败'
+          this.errorMessage = `「${file.name}」未解压（${reason}），已按普通文件保存`
+          return this.saveMeta(file, typeCode, storePath).then(record => {
+            if (record) {
+              this.upsertRecent(typeCode, record)
+            }
+            return record ? 1 : 0
+          })
+        })
+      },
+
+      /**
+       * 把解出来的文件逐个登记（串行，与单独上传同一套校验）。
+       * 单个失败不影响其余，失败数回给调用方汇总提示。
+       *
+       * @returns {Promise<{ok:number, failed:number}>}
+       */
+      saveExtractedFiles (items, typeCode) {
+        const stat = { ok: 0, failed: 0 }
+        let chain = Promise.resolve()
+        items.forEach(item => {
+          chain = chain.then(() => this.saveMetaOf(item, typeCode).then(record => {
+            if (record) {
+              stat.ok += 1
+              this.upsertRecent(typeCode, record)
+            } else {
+              stat.failed += 1
+            }
+          }).catch(() => {
+            stat.failed += 1
+          }))
+        })
+        return chain.then(() => stat)
       },
 
       /**
@@ -908,16 +1007,31 @@
        * @returns {Promise<object|null>} 落库后的附件记录
        */
       saveMeta (file, typeCode, storePath) {
+        return this.saveMetaOf({
+          fileName: file.name,
+          fileSize: file.size,
+          fileExt: extractExt(file.name),
+          contentType: file.type || '',
+          storePath
+        }, typeCode)
+      },
+
+      /**
+       * 登记一条附件（单个文件或解压出来的文件共用）。
+       * ★ 解压出来的文件没有 File 对象：文件名/大小/扩展名都来自后端解压结果，
+       *   这里只做「字段搬运」，不重新猜测。
+       */
+      saveMetaOf (item, typeCode) {
         const meta = {
           bizType: this.bizType,
           bizId: this.bizId,
           bizKey: this.bizKey,
           fileType: typeCode,
-          fileName: file.name,
-          fileSize: file.size,
-          fileExt: extractExt(file.name),
-          contentType: file.type || '',
-          storePath,
+          fileName: item.fileName,
+          fileSize: item.fileSize,
+          fileExt: item.fileExt || extractExt(item.fileName),
+          contentType: item.contentType || '',
+          storePath: item.storePath,
           remark: ''
         }
         return saveAttachmentMeta(meta).then(res => {
@@ -1040,6 +1154,18 @@
     &__tree-hint {
       font-size: 12px;
       color: @text-weak;
+    }
+
+    /*
+     * 解压开关：靠右贴在目录标题行末尾。
+     * ★ 用 margin-left:auto 而不是再套一层容器：这一行本来就是 flex + wrap，
+     *   多一个包装层只会在窄弹窗里换行位置变乱。
+     */
+    &__unzip {
+      margin-left: auto;
+      font-size: 12px;
+      color: #475569;
+      white-space: nowrap;
     }
 
     &__placeholder {

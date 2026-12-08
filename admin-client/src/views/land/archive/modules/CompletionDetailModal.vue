@@ -124,40 +124,87 @@
             description="请到「档案维护」确认扫描件是否已上传；若已上传，点上方「关联扫描件」挂上。" />
         </section>
 
-        <!-- ============ 三、关联扫描件 ============ -->
+        <!-- ============ 三、关联扫描件（1:N） ============ -->
         <section class="completion-detail__block">
           <div class="completion-detail__block-title">
             关联扫描件
             <span class="completion-detail__block-extra">
-              扫描件本体存放于档案管理模块，本档案只记录关联
+              已关联 {{ (archive.linkedArchives || []).length }} 份 · 本项目候选 {{ (archive.relatedArchives || []).length }} 份
             </span>
           </div>
+
+          <!-- 3.1 已关联：逐份可取消，可指定主扫描件 -->
+          <a-table
+            v-if="(archive.linkedArchives || []).length"
+            rowKey="id"
+            size="small"
+            :columns="linkedColumns"
+            :dataSource="archive.linkedArchives || []"
+            :pagination="false">
+            <template slot="archiveStatus" slot-scope="text">
+              <a-tag :color="archiveStatusColor(text)">{{ text }}</a-tag>
+            </template>
+            <template slot="primaryFlag" slot-scope="text, record">
+              <a-tag v-if="record.isPrimary === 1" color="green">主扫描件</a-tag>
+              <span v-else class="completion-detail__muted">—</span>
+            </template>
+            <template slot="linkedAction" slot-scope="text, record">
+              <a
+                v-if="record.isPrimary !== 1"
+                v-has="'land:completion:edit'"
+                @click="handleSetPrimary(record)">设为主扫描件</a>
+              <a-divider v-if="record.isPrimary !== 1" type="vertical" />
+              <a-popconfirm
+                title="取消关联只是解除关系，不会删除档案本身，确定吗？"
+                okText="确定"
+                cancelText="取消"
+                @confirm="handleUnlink(record)">
+                <a v-has="'land:completion:edit'" class="completion-detail__danger">取消关联</a>
+              </a-popconfirm>
+            </template>
+          </a-table>
+
+          <div v-else class="completion-detail__empty">
+            还没有关联扫描件：在下方候选里勾选后点「关联选中」，可一次挂多份
+          </div>
+
+          <!-- 3.2 本项目候选：勾选后批量关联 -->
+          <div class="completion-detail__block-bar">
+            <span class="completion-detail__block-extra">本项目候选（配套项目ID 优先、出让宗地编号兜底）</span>
+            <a-button
+              type="primary"
+              size="small"
+              :loading="linking"
+              :disabled="!relatedSelectedKeys.length"
+              @click="handleLinkSelected(relatedSelectedKeys, 'related')">
+              关联选中{{ relatedSelectedKeys.length ? '（' + relatedSelectedKeys.length + '）' : '' }}
+            </a-button>
+            <a-button size="small" @click="openArchivePicker">跨项目查找</a-button>
+          </div>
+
           <a-table
             rowKey="id"
             size="small"
             :columns="archiveColumns"
             :dataSource="archive.relatedArchives || []"
             :pagination="false"
-            :locale="{ emptyText: '该历史项目下暂无档案；请先到「档案维护」上传扫描件，再回来点「关联扫描件」' }">
+            :row-selection="{ selectedRowKeys: relatedSelectedKeys, onChange: keys => { relatedSelectedKeys = keys } }"
+            :locale="{ emptyText: '该历史项目下暂无档案；可点「跨项目查找」，或先到「档案维护」上传扫描件' }">
             <template slot="archiveStatus" slot-scope="text">
               <a-tag :color="archiveStatusColor(text)">{{ text }}</a-tag>
             </template>
             <template slot="isPrimary" slot-scope="text, record">
-              <a-tag v-if="record.id === archive.archiveId" color="green">已关联</a-tag>
+              <a-tag v-if="record.id === archive.archiveId" color="green">主扫描件</a-tag>
+              <a-tag v-else-if="isLinked(record.id)" color="blue">已关联</a-tag>
               <span v-else class="completion-detail__muted">—</span>
             </template>
             <template slot="archiveAction" slot-scope="text, record">
-              <a v-has="'land:completion:edit'" @click="handleLink(record)">设为扫描件</a>
-              <template v-if="record.id === archive.archiveId">
-                <a-divider type="vertical" />
-                <a-popconfirm
-                  title="取消关联只是解除指针，不会删除档案本身，确定吗？"
-                  okText="确定"
-                  cancelText="取消"
-                  @confirm="handleUnlink">
-                  <a class="completion-detail__danger">取消关联</a>
-                </a-popconfirm>
-              </template>
+              <a
+                v-has="'land:completion:edit'"
+                :class="{ 'completion-detail__muted': isLinked(record.id) }"
+                @click="handleLink(record)">
+                {{ isLinked(record.id) ? '已关联' : '关联' }}
+              </a>
             </template>
           </a-table>
         </section>
@@ -189,17 +236,33 @@
         :dataSource="pickerOptions"
         :loading="pickerLoading"
         :pagination="false"
+        :row-selection="{ selectedRowKeys: pickerSelectedKeys, onChange: keys => { pickerSelectedKeys = keys } }"
         :locale="{ emptyText: '没有找到可关联的档案' }">
         <template slot="archiveStatus" slot-scope="text">
           <a-tag :color="archiveStatusColor(text)">{{ text }}</a-tag>
         </template>
         <template slot="isPrimary" slot-scope="text, record">
-          <a-tag v-if="record.id === archive.archiveId" color="green">已关联</a-tag>
+          <a-tag v-if="record.id === archive.archiveId" color="green">主扫描件</a-tag>
+          <a-tag v-else-if="isLinked(record.id)" color="blue">已关联</a-tag>
         </template>
         <template slot="archiveAction" slot-scope="text, record">
-          <a @click="handleLink(record)">关联</a>
+          <a
+            :class="{ 'completion-detail__muted': isLinked(record.id) }"
+            @click="handleLink(record)">
+            {{ isLinked(record.id) ? '已关联' : '关联' }}
+          </a>
         </template>
       </a-table>
+
+      <div class="completion-detail__picker-foot">
+        <a-button
+          type="primary"
+          :loading="linking"
+          :disabled="!pickerSelectedKeys.length"
+          @click="handleLinkSelected(pickerSelectedKeys, 'picker')">
+          关联选中{{ pickerSelectedKeys.length ? '（' + pickerSelectedKeys.length + '）' : '' }}
+        </a-button>
+      </div>
     </a-modal>
   </a-modal>
 </template>
@@ -215,8 +278,10 @@
     formatAmount,
     formatCount,
     linkCompletionArchive,
+    linkCompletionArchives,
     pickArchives,
     queryCompletionById,
+    setPrimaryCompletionArchive,
     unlinkCompletionArchive
   } from '@/api/land/completion'
 
@@ -230,9 +295,11 @@
    *  2. 「已数字化但未关联扫描件」时给出黄色告警 —— 这是历史档案数字化最典型的假完成，
    *     与本模块列表页的黄色警告图标是同一判断口径。
    *
-   * ★ 扫描件口径：本模块不存文件，只记 archive_id 指针；
-   *   「关联扫描件」页签列出该历史项目下的全部档案（配套项目ID 优先、宗地编号兜底），
-   *   可以把其中任意一个设为扫描件（已关联的显示绿标签，并可取消关联）。
+   * ★ 扫描件口径（2026-11-30 起为 1:N）：本模块不存文件，只记关联关系
+   *   （t_completion_archive_link）；「关联扫描件」区上下两张表：
+   *     · 已关联 —— 可设为主扫描件、可逐份取消；
+   *     · 本项目候选 —— 勾选后一次关联多份（也可「跨项目查找」）。
+   *   主扫描件指针写在 t_completion_archive.archive_id，列表「扫描件=已挂」筛选读它。
    */
   export default {
     name: 'CompletionDetailModal',
@@ -247,6 +314,10 @@
         pickerKeyword: '',
         pickerOnlySameProject: true,
         pickerOptions: [],
+        /** 已关联 / 候选 / 跨项目搜索三张表的勾选（1:N 批量关联用） */
+        relatedSelectedKeys: [],
+        pickerSelectedKeys: [],
+        linking: false,
         archiveColumns: [
           { title: '档案号', dataIndex: 'archiveNo', width: 130, customRender: text => text || '—' },
           { title: '档案名称', dataIndex: 'archiveName', width: 240, ellipsis: true, customRender: text => text || '—' },
@@ -254,15 +325,25 @@
           { title: '归档日期', dataIndex: 'archiveDate', width: 105, customRender: text => text || '—' },
           { title: '文件数', dataIndex: 'fileCount', width: 80, customRender: text => text || 0 },
           { title: '状态', dataIndex: 'status', width: 90, scopedSlots: { customRender: 'archiveStatus' } },
-          { title: '本档案关联', width: 110, scopedSlots: { customRender: 'isPrimary' } },
-          { title: '操作', width: 150, scopedSlots: { customRender: 'archiveAction' } }
+          { title: '关联情况', width: 110, scopedSlots: { customRender: 'isPrimary' } },
+          { title: '操作', width: 110, scopedSlots: { customRender: 'archiveAction' } }
+        ],
+        /** 已关联表格（1:N）：与候选表分开，因为这里要能取消/设主 */
+        linkedColumns: [
+          { title: '档案号', dataIndex: 'archiveNo', width: 130, customRender: text => text || '—' },
+          { title: '档案名称', dataIndex: 'archiveName', width: 240, ellipsis: true, customRender: text => text || '—' },
+          { title: '档案年度', dataIndex: 'archiveYear', width: 90, customRender: text => text || '—' },
+          { title: '文件数', dataIndex: 'fileCount', width: 80, customRender: text => text || 0 },
+          { title: '状态', dataIndex: 'status', width: 90, scopedSlots: { customRender: 'archiveStatus' } },
+          { title: '主扫描件', width: 100, scopedSlots: { customRender: 'primaryFlag' } },
+          { title: '操作', width: 190, scopedSlots: { customRender: 'linkedAction' } }
         ]
       }
     },
     computed: {
-      /** 「已数字化但没挂扫描件」的矛盾记录 */
+      /** 「已数字化但没挂扫描件」的矛盾记录（1:N 后按份数判断，比看单个指针更准） */
       isContradictory () {
-        return !!this.archive && this.archive.digitizeStatus === '已数字化' && !this.archive.archiveId
+        return !!this.archive && this.archive.digitizeStatus === '已数字化' && !this.archive.archiveCount
       }
     },
     methods: {
@@ -293,7 +374,9 @@
           return
         }
         this.visible = true
-        this.archive = Object.assign({}, record, { relatedArchives: [] })
+        this.relatedSelectedKeys = []
+        this.pickerSelectedKeys = []
+        this.archive = Object.assign({}, record, { relatedArchives: [], linkedArchives: [] })
         this.loadDetail(record.id)
       },
       reload () {
@@ -368,14 +451,25 @@
           this.pickerLoading = false
         })
       },
+      /** 该档案是否已挂在本历史档案下 */
+      isLinked (archiveId) {
+        if (!archiveId || !this.archive) return false
+        return (this.archive.linkedArchives || []).some(item => item.id === archiveId)
+      },
+      /** 单份快速关联（表格行内的「关联」；已挂过的直接提示，不发请求） */
       handleLink (record) {
-        if (!this.archive || !this.archive.id) {
+        if (!this.archive || !this.archive.id || !record || !record.id) {
+          return
+        }
+        if (this.isLinked(record.id)) {
+          this.$message.info('该档案已关联在本历史档案下')
           return
         }
         linkCompletionArchive(this.archive.id, record.id).then(res => {
           if (res.success) {
             this.$message.success('关联成功！')
-            this.pickerVisible = false
+            this.relatedSelectedKeys = []
+            this.pickerSelectedKeys = []
             this.loadDetail(this.archive.id)
             this.$emit('changed')
           } else {
@@ -385,13 +479,47 @@
           this.$message.error(this.errorText(e, '关联失败'))
         })
       },
-      handleUnlink () {
+      /**
+       * 一次关联选中的多份（1:N 主入口）。
+       * ★ 提示语用后端返回的「实际新增份数」，不能用勾选数（已挂过的会被幂等跳过）。
+       */
+      handleLinkSelected (keys, source) {
+        if (!this.archive || !this.archive.id || !keys || !keys.length) {
+          return
+        }
+        this.linking = true
+        linkCompletionArchives(this.archive.id, keys).then(res => {
+          if (res.success) {
+            const added = Number(res.result) || 0
+            this.$message.success(added > 0 ? `已关联 ${added} 份扫描件` : '选中的档案都已关联，无需重复关联')
+            if (source === 'picker') {
+              this.pickerSelectedKeys = []
+            } else {
+              this.relatedSelectedKeys = []
+            }
+            this.loadDetail(this.archive.id)
+            this.$emit('changed')
+          } else {
+            this.$message.warning(res.message)
+          }
+        }).catch(e => {
+          this.$message.error(this.errorText(e, '关联失败'))
+        }).finally(() => {
+          this.linking = false
+        })
+      },
+      /** 取消其中一份（主扫描件被取消时后端自动提升下一份） */
+      handleUnlink (record) {
         if (!this.archive || !this.archive.id) {
           return
         }
-        unlinkCompletionArchive(this.archive.id).then(res => {
+        const archiveId = record && record.id
+        if (!archiveId) {
+          return
+        }
+        unlinkCompletionArchive(this.archive.id, archiveId).then(res => {
           if (res.success) {
-            this.$message.success('已取消关联！')
+            this.$message.success('已取消该份关联！')
             this.loadDetail(this.archive.id)
             this.$emit('changed')
           } else {
@@ -399,6 +527,23 @@
           }
         }).catch(e => {
           this.$message.error(this.errorText(e, '取消关联失败'))
+        })
+      },
+      /** 设为「主扫描件」（列表的「扫描件 = 已挂」筛选与导出读的就是它） */
+      handleSetPrimary (record) {
+        if (!this.archive || !this.archive.id || !record || !record.id) {
+          return
+        }
+        setPrimaryCompletionArchive(this.archive.id, record.id).then(res => {
+          if (res.success) {
+            this.$message.success('已设为主扫描件')
+            this.loadDetail(this.archive.id)
+            this.$emit('changed')
+          } else {
+            this.$message.warning(res.message)
+          }
+        }).catch(e => {
+          this.$message.error(this.errorText(e, '设置失败'))
         })
       }
     }
@@ -546,6 +691,34 @@
       /deep/ .ant-input-search {
         flex: 1 1 auto;
       }
+    }
+
+    /* 候选区标题行：左侧口径说明 + 右侧「关联选中 / 跨项目查找」 */
+    &__block-bar {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 12px 0 8px;
+
+      .completion-detail__block-extra {
+        margin-right: auto;
+      }
+    }
+
+    &__empty {
+      padding: 12px;
+      font-size: 12px;
+      color: #94a3b8;
+      background: #f8fafc;
+      border: 1px dashed @border-color;
+      border-radius: 4px;
+    }
+
+    &__picker-foot {
+      display: flex;
+      justify-content: flex-end;
+      margin-top: 12px;
     }
   }
 </style>
