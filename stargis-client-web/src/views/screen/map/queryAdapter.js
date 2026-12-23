@@ -5,6 +5,51 @@ import { installSpatialQueryGuards } from './spatialQuery'
 
 const bindings = new WeakMap()
 
+/**
+ * 街道界图层所属行政区代码（QDM）的兼容表 —— 只兜底，不覆盖国标。
+ *
+ * 图层里有 6 个天津旧行政区划代码（滨海新区合并前的塘沽 / 汉沽 / 大港，以及宁河 /
+ * 静海 / 蓟州撤县设区前的代码），现行国标 china-area-data 里已经没有，不兼容就会在
+ * 空间查询「所属行政区」里直接显示成数字。
+ *
+ * ★ 取名顺序永远是「国标优先」：数据以后更新成现行代码（滨海新区 120116、
+ *   宁河 120117、静海 120118、蓟州 120119）后自动走国标，这张表不再参与，
+ *   不需要改代码。
+ */
+const TIANJIN_LEGACY_DISTRICT_CODES = {
+  '120107': '滨海新区', // 塘沽
+  '120108': '滨海新区', // 汉沽
+  '120109': '滨海新区', // 大港
+  '120221': '宁河区',
+  '120223': '静海区',
+  '120225': '蓟州区'
+}
+
+/** 行政区划代码 → 区名：国标优先，查不到再用天津旧代码兼容表，都没有返回 ''。 */
+export function districtCodeName (code) {
+  const key = String(code || '')
+  return (areaData['120100'] || {})[key] || TIANJIN_LEGACY_DISTRICT_CODES[key] || ''
+}
+
+/**
+ * 街道界要素按所属行政区分组：{ 区名: [{ name: 街道名 }, ...] }。
+ * 街道是按名称参与查询的，同名选项是同一回事，所以同一区内按名称去重
+ * （图层里旧塘沽的 10 个面名称都只填了「塘沽区」，不去重会列出 10 条重名项）。
+ * 行政区代码翻译不出区名的要素（名称字段或代码为空）不进分组。
+ */
+export function groupTownsByDistrict (features, nameField, countyField) {
+  const grouped = {}
+  ;(Array.isArray(features) ? features : []).forEach(feature => {
+    const props = (feature && feature.properties) || {}
+    const group = districtCodeName(props[countyField]) || String(props[countyField] || '')
+    const town = props[nameField] === undefined || props[nameField] === null ? '' : String(props[nameField])
+    if (!group || !town) return
+    if (!grouped[group]) grouped[group] = []
+    if (!grouped[group].some(item => item.name === town)) grouped[group].push({ name: town })
+  })
+  return grouped
+}
+
 /** 只重置查询状态，保留数据源配置、图层树和行政区基础数据。 */
 export function resetQueryState (vm) {
   const defaults = {
@@ -267,16 +312,7 @@ function connect (el, binding, vnode) {
       vm.layerParams[kind + 'NameField'] = name.name
       if (kind === 'county') vm.countyData = distinctOptions(features.map(feature => feature.properties[name.name])).map(option => ({ name: option.value }))
       else {
-        const grouped = {}
-        const districts = areaData['120100'] || {}
-        features.forEach(feature => {
-          const props = feature.properties || {}
-          const code = String(props[county.name] || '')
-          const group = districts[code] || code
-          if (!group || !props[name.name]) return
-          if (!grouped[group]) grouped[group] = []
-          grouped[group].push({ name: props[name.name] })
-        })
+        const grouped = groupTownsByDistrict(features, name.name, county.name)
         vm.townData = grouped
         vm.townCountyData = Object.keys(grouped)
         if ('jiezhenSelect' in vm) vm.jiezhenSelect = Object.fromEntries(Object.keys(grouped).map(key => [key, []]))

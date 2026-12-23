@@ -289,6 +289,41 @@ getAttributesById: async ids => {
     assert.throws(() => plugin.StartMaterialAnalyse(), /图表失败/)
     assert.strictEqual(scope.gxlist, original)
   })
+  await test('街道界旧行政区划代码兼容：国标优先，查不到才用旧代码表', () => {
+    // districtCodeName 用到 china-area-data，单独带着真实依赖加载
+    const adapter = fs.readFileSync(path.join(root, 'map/queryAdapter.js'), 'utf8')
+      .replace(/^import .*$/gm, '').replace(/^export const /gm, 'const ')
+      .replace(/export (async )?function /g, '$1function ').replace('export default', 'const queryDirective =')
+    const { districtCodeName, groupTownsByDistrict } = new Function('Vue', 'ScreenSelect', 'areaData', adapter + '\nreturn { districtCodeName, groupTownsByDistrict }')({}, {}, require('china-area-data'))
+    // 现行代码走国标
+    assert.strictEqual(districtCodeName('120111'), '西青区')
+    assert.strictEqual(districtCodeName('120116'), '滨海新区')
+    // 图层里仍在用的旧代码由兼容表兜底
+    for (const code of ['120107', '120108', '120109']) assert.strictEqual(districtCodeName(code), '滨海新区')
+    assert.strictEqual(districtCodeName('120221'), '宁河区')
+    assert.strictEqual(districtCodeName('120223'), '静海区')
+    assert.strictEqual(districtCodeName('120225'), '蓟州区')
+    // 数据更新成现行代码后同样能识别，且不依赖兼容表
+    assert.strictEqual(districtCodeName('120117'), '宁河区')
+    assert.strictEqual(districtCodeName('120118'), '静海区')
+    assert.strictEqual(districtCodeName('120119'), '蓟州区')
+    assert.strictEqual(districtCodeName('unknown'), '')
+    // 街道按行政区分组：旧塘沽的 10 个同名面只列一条，其余街道照常，空名要素不进分组
+    const town = (qdm, mc) => ({ properties: { QDM: qdm, MC: mc, OID: 1 } })
+    const features = [
+      ...['120107007', '120107010', '120107011'].map(dm => ({ properties: { QDM: '120107', DM: dm, MC: '塘沽区' } })),
+      town('120107', '城市居住区'), town('120108', '茶淀镇'), town('120111', '杨柳青镇'),
+      town('120111', null), town('', '没有区的街道'), town('120221', '丰台镇'), town('999999', '未知区街道')
+    ]
+    const grouped = groupTownsByDistrict(features, 'MC', 'QDM')
+    assert.deepStrictEqual(grouped['滨海新区'], [{ name: '塘沽区' }, { name: '城市居住区' }, { name: '茶淀镇' }])
+    assert.deepStrictEqual(grouped['西青区'], [{ name: '杨柳青镇' }])
+    assert.deepStrictEqual(grouped['宁河区'], [{ name: '丰台镇' }])
+    // 代码翻译不出区名时按原代码分组，不让街道凭空消失
+    assert.deepStrictEqual(grouped['999999'], [{ name: '未知区街道' }])
+    assert.strictEqual(grouped[''], undefined)
+    assert.deepStrictEqual(groupTownsByDistrict([], 'MC', 'QDM'), {})
+  })
   console.log('报告3自动回归 ' + passed + ' 项通过')
 }
 run().catch(error => { console.error(error); process.exitCode = 1 })
