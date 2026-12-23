@@ -3,92 +3,103 @@ package org.jeecg.modules.land.spatial.service.engine;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
-import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
-import java.nio.charset.CharsetDecoder;
+import java.nio.charset.Charset;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 
-/**
- * DBF 编码自动探测（shp2pgsql / GeoTools 两个导入引擎共用）。
- *
- * <p>背景：2026-11-17「经营性用地信息」678 行编号损坏（显示 �，不可逆）——
- * 源 SHP 的 DBF 实际是 GBK，但被按 UTF-8 解码（.cpg 声明了 UTF-8 / 导入编码
- * 选了 UTF-8），中文变成 U+FFFD 写进切片库，定位/图形同步按编号找不到要素。
- *
- * <p>探测口径：
- * <ol>
- *   <li>样本：DBF 前 2MB（表头 + 记录区，属性文本足够代表整表）；</li>
- *   <li>严格 UTF-8（malformed=REPORT）解码零错 → 判 UTF-8（纯 ASCII / 真 UTF-8）；</li>
- *   <li>否则 GBK 解码并校验产出含中文（CJK ≥ 3 字）→ 判 GBK（中文 SHP 的
- *       非 UTF-8 场景几乎都是 GBK）；</li>
- *   <li>都判不出 → 返回 fallbackCharset（沿用配置口径，如 land.spatial.dbf-charset）。</li>
- * </ol>
- *
- * <p>DBF 头部第 29 字节（language driver id，0x57=GBK）只做日志佐证，不参与
- * 判定——不少工具写出 UTF-8 内容却仍保留 0x57，字节行为比声明可信。
- */
+/** DBF 编码探测，只使用完整的字符字段，跳过二进制头、非文本字段及删除记录。 */
 @Slf4j
 public final class DbfEncodingDetector {
+    private static final long SAMPLE_BYTES = 2L * 1024 * 1024;
 
     private DbfEncodingDetector() {
     }
 
-    /**
-     * 探测 DBF 实际编码。探测失败（文件不存在 / 读不了）返回 fallbackCharset。
-     *
-     * @param dbf             .dbf 文件
-     * @param fallbackCharset 探测不出来时的回退编码（如配置的 land.spatial.dbf-charset）
-     * @return "UTF-8" / "GBK" / fallbackCharset
-     */
-    public static String detect(File dbf, String fallbackCharset) throws java.io.IOException {
+    /** 保留严格 UTF-8 优先、GBK 中文佐证及无法判断时沿用配置的既有口径。 */
+    public static String detect(File dbf, String fallbackCharset) throws IOException {
         if (dbf == null || !dbf.isFile()) return fallbackCharset;
-        int cap = 2 * 1024 * 1024;
-        byte[] sample = new byte[cap];
-        int read;
-        try (FileInputStream in = new FileInputStream(dbf)) {
-            read = in.read(sample);
+        boolean utf8Valid = true;
+        boolean gbkValid = true;
+        boolean hasText = false;
+        int chinese = 0;
+        try (RandomAccessFile input = new RandomAccessFile(dbf, "r")) {
+            if (input.length() < 33) return fallbackCharset;
+            byte[] header = new byte[32];
+            input.readFully(header);
+            int headerSize = unsignedShort(header, 8);
+            int recordSize = unsignedShort(header, 10);
+            long recordCount = Integer.toUnsignedLong(ByteBuffer.wrap(header, 4, 4)
+                    .order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt());
+            if (headerSize < 33 || headerSize > input.length() || recordSize < 2) return fallbackCharset;
+            List<int[]> textFields = new ArrayList<>();
+            int offset = 1;
+            boolean terminated = false;
+            while (input.getFilePointer() < headerSize) {
+                int first = input.readUnsignedByte();
+                if (first == 0x0D) {
+                    terminated = true;
+                    break;
+                }
+                if (input.getFilePointer() + 31 > headerSize) return fallbackCharset;
+                byte[] descriptor = new byte[32];
+                descriptor[0] = (byte) first;
+                input.readFully(descriptor, 1, 31);
+                int width = descriptor[16] & 0xFF;
+                if (width == 0 || offset + width > recordSize) return fallbackCharset;
+                // DBF 的 C 字段才是字符内容，B/I 等二进制列不能参与字符集判断。
+                if (descriptor[11] == 'C') textFields.add(new int[] { offset, width });
+                offset += width;
+            }
+            if (!terminated || textFields.isEmpty()) return fallbackCharset;
+            long available = (input.length() - headerSize) / recordSize;
+            long sampled = 0;
+            input.seek(headerSize);
+            byte[] record = new byte[recordSize];
+            for (long i = 0; i < Math.min(recordCount, available) && sampled < SAMPLE_BYTES; i++) {
+                input.readFully(record);
+                sampled += recordSize;
+                if (record[0] == '*') continue;
+                for (int[] field : textFields) {
+                    int length = field[1];
+                    while (length > 0 && (record[field[0] + length - 1] == ' ' || record[field[0] + length - 1] == 0)) length--;
+                    if (length == 0) continue;
+                    hasText = true;
+                    if (utf8Valid && decode(record, field[0], length, StandardCharsets.UTF_8) == null) utf8Valid = false;
+                    if (gbkValid) {
+                        String value = decode(record, field[0], length, Charset.forName("GBK"));
+                        if (value == null) gbkValid = false;
+                        else for (int j = 0; j < value.length(); j++) {
+                            char ch = value.charAt(j);
+                            if ((ch >= 0x4E00 && ch <= 0x9FFF) || (ch >= 0x3000 && ch <= 0x303F)) chinese++;
+                        }
+                    }
+                }
+                if (!utf8Valid && !gbkValid) break;
+            }
         }
-        if (read <= 0) return fallbackCharset;
-        if (read < cap) sample = java.util.Arrays.copyOf(sample, read);
-
-        // DBF 头部第 29 字节（语言 ID）——仅日志佐证
-        if (sample.length >= 30) {
-            log.info("[DBF编码探测] 头部语言 ID（偏移 29）= 0x{}",
-                    String.format("%02X", sample[29] & 0xFF));
-        }
-
-        CharsetDecoder utf8 = StandardCharsets.UTF_8.newDecoder()
-                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT);
-        try {
-            utf8.decode(ByteBuffer.wrap(sample));
-            log.info("[DBF编码探测] 严格 UTF-8 试解码零错 → UTF-8");
-            return "UTF-8";
-        } catch (CharacterCodingException ignored) {
-            // 不是合法 UTF-8（GBK 中文几乎必炸）→ 走 GBK 验证
-        }
-
-        CharsetDecoder gbk = java.nio.charset.Charset.forName("GBK").newDecoder()
-                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT);
-        String decoded;
-        try {
-            decoded = gbk.decode(ByteBuffer.wrap(sample)).toString();
-        } catch (CharacterCodingException ignored) {
-            log.warn("[DBF编码探测] 既非 UTF-8 也非 GBK，回退配置编码 {}", fallbackCharset);
-            return fallbackCharset;
-        }
-        int cjk = 0;
-        for (int i = 0; i < decoded.length(); i++) {
-            char ch = decoded.charAt(i);
-            if ((ch >= 0x4E00 && ch <= 0x9FFF) || (ch >= 0x3000 && ch <= 0x303F)) cjk++;
-        }
-        if (cjk >= 3) {
-            log.info("[DBF编码探测] 非 UTF-8 且 GBK 解码出 {} 个中文字符 → GBK", cjk);
-            return "GBK";
-        }
-        log.warn("[DBF编码探测] 非 UTF-8、GBK 无中文佐证，回退配置编码 {}", fallbackCharset);
+        if (hasText && utf8Valid) return "UTF-8";
+        if (hasText && gbkValid && chinese >= 3) return "GBK";
+        log.warn("[DBF编码探测] 字符字段无法确认编码，沿用配置 {}", fallbackCharset);
         return fallbackCharset;
+    }
+
+    private static int unsignedShort(byte[] bytes, int offset) {
+        return (bytes[offset] & 0xFF) | ((bytes[offset + 1] & 0xFF) << 8);
+    }
+
+    private static String decode(byte[] bytes, int offset, int length, Charset charset) {
+        try {
+            return charset.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes, offset, length)).toString();
+        } catch (CharacterCodingException ignored) {
+            return null;
+        }
     }
 }

@@ -78,8 +78,22 @@ public class MvtPostgis {
 
     /** 按 WGS84 点击点返回覆盖该点的完整源要素，不经过 MVT 瓦片裁剪。 */
     public List<Map<String, Object>> pick(DataSource source, MvtTable table, double longitude, double latitude) {
+        return pick(source, table, longitude, latitude, 0d);
+    }
+
+    /**
+     * 同上；toleranceMeters > 0 时点 / 线要素按容差命中。
+     * ★ 原来只认 ST_Covers（点击点落在要素内部），面要素没问题，但点、线要素
+     *   要求点击坐标与要素坐标完全重合，实际永远拾取不到。
+     *   容差内：覆盖点击点的要素优先，其余按距离由近到远。
+     */
+    public List<Map<String, Object>> pick(DataSource source, MvtTable table, double longitude, double latitude,
+                                          double toleranceMeters) {
         String geom = MvtSql.geometry(table);
-        String point = "ST_Transform(ST_SetSRID(ST_MakePoint(?, ?), 4326), " + table.getSrid() + ")";
+        // 坐标已在服务层校验为有效经纬度，直接拼数值（点表达式要复用多次，省去占位符计数）
+        String point = "ST_Transform(ST_SetSRID(ST_MakePoint(" + String.format(Locale.ROOT, "%.7f", longitude) + ", "
+                + String.format(Locale.ROOT, "%.7f", latitude) + "), 4326), " + table.getSrid() + ")";
+        String covers = "ST_Covers(" + geom + ", " + point + ")";
         String alias = "__mvt_pick_geometry";
         while (table.getFields().containsKey(alias)) alias += "_";
         final String geometryAlias = alias;
@@ -88,17 +102,23 @@ public class MvtPostgis {
             if (columns.length() > 0) columns.append(", ");
             columns.append("t.").append(MvtSql.quote(name));
         });
+        String filter;
+        String order;
+        if (toleranceMeters > 0) {
+            // 4326 的单位是度，其余按投影米；度按纬圈近似换算
+            double tolerance = table.getSrid() == 4326 ? toleranceMeters / 111320.0 : toleranceMeters;
+            String toleranceSql = String.format(Locale.ROOT, "%.8f", tolerance);
+            filter = "AND " + geom + " && ST_Expand(" + point + ", " + toleranceSql + ") "
+                    + "AND (" + covers + " OR ST_DWithin(" + geom + ", " + point + ", " + toleranceSql + ")) ";
+            order = "ORDER BY " + covers + " DESC, ST_Distance(" + geom + ", " + point + ") ASC LIMIT 20";
+        } else {
+            filter = "AND " + geom + " && " + point + " AND " + covers + " ";
+            order = "ORDER BY ST_Area(" + geom + ") ASC LIMIT 20";
+        }
         String sql = "SELECT " + (columns.length() > 0 ? columns + ", " : "")
                 + "ST_AsGeoJSON(ST_Transform(" + geom + ", 4326)) AS " + MvtSql.quote(geometryAlias) + " "
-                + "FROM " + MvtSql.relation(table) + " t WHERE " + geom + " IS NOT NULL "
-                + "AND " + geom + " && " + point + " AND ST_Covers(" + geom + ", " + point + ") "
-                + "ORDER BY ST_Area(" + geom + ") ASC LIMIT 20";
-        return jdbc(source).query(sql, ps -> {
-            ps.setDouble(1, longitude);
-            ps.setDouble(2, latitude);
-            ps.setDouble(3, longitude);
-            ps.setDouble(4, latitude);
-        }, rs -> {
+                + "FROM " + MvtSql.relation(table) + " t WHERE " + geom + " IS NOT NULL " + filter + order;
+        return jdbc(source).query(sql, rs -> {
             List<Map<String, Object>> result = new ArrayList<>();
             while (rs.next()) {
                 Map<String, Object> feature = new LinkedHashMap<>();

@@ -19,9 +19,8 @@
     子包一一对应）；图标与地图管理共用 ScreenIcon 的线性几何规范，
     不再混用旧系统的彩色填充图片。
 
-    与 MapToolPanel 不同：管线统计、标注管理已接插件引擎，其余工具的
-    功能面板尚未接入 stargis-function，因此不做本地高亮兜底——点击统一
-    emit('toggle-tool', key)，选中态由父容器 activeTool 统一决定
+    管线统计、标注管理和其它分析工具均由 AnalysisScreen 接管插件引擎、
+    结果面板或本地交互。点击统一 emit('toggle-tool', key)，选中态由父容器 activeTool 统一决定
     （与地图管理 WIRED_KEYS 口径一致）。
   -->
   <div class="analysis-tools">
@@ -55,7 +54,7 @@ import ScreenIcon from '@/components/screen/ScreenIcon.vue'
 
 /**
  * 配套分析 11 项（方案 2.3.1（四）），行优先排列。
- * ★ key 同时是 analysis/index.vue 右面板切换与后续功能引擎接入的约定值，
+ * ★ key 同时是 analysis/index.vue 右面板切换与功能引擎的约定值，
  *   与 jeecg-module-land analysis 域子包名保持一致（label/pipeline/section…）。
  */
 export const ANALYSIS_TOOLS = [

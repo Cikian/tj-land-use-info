@@ -558,6 +558,34 @@ public class AttachmentTypeTreeTest extends LandIntegrationTestBase {
         assertNotNull(hit.get("bizKey"), "项目行要有可读名称（界面直接展示它）");
     }
 
+    /** 登记进度后的真实主键能保存附件，目录与其它环节、配套隔离。 */
+    @Test
+    public void processUploadUsesProgressIdAndKeepsDirectoriesIsolated() {
+        String facilityA = createFacility("PA");
+        String facilityB = createFacility("PB");
+        String processA = createProcess(facilityA);
+        String processB = createProcess(facilityB);
+        assertTrue(facilityAdminService.queryProcessList(facilityA).stream()
+                .anyMatch(row -> processA.equals(row.get("progressId"))), "下拉候选应返回真实进度主键");
+        LandAttachment record = save("process", processA, "环节目录回归", "13", "移交回归.pdf", 30);
+        AttachmentTreeVO tree = attachmentService.tree("process", processA);
+        assertEquals(record.getId(), tree.getGroups().get(0).getFiles().get(0).getId());
+        assertEquals("移交文件", tree.getGroups().get(0).getFileTypeName());
+        assertEquals(0, attachmentService.tree("process", processB).getTotalFiles().intValue());
+        assertEquals(0, attachmentService.tree("facility", facilityA).getTotalFiles().intValue());
+    }
+
+    /** 环节配置主键没有进度外键语义，上传不能隐式创建进度。 */
+    @Test
+    public void unregisteredProcessCannotReceiveAttachments() {
+        String facility = createFacility("PU");
+        ProcessConfig item = processConfigMapper.selectItems().get(0);
+        assertThrows(JeecgBootException.class,
+                () -> save("process", item.getId(), "未登记环节", "01", "不能登记.pdf", 20));
+        assertTrue(facilityAdminService.queryProcessList(facility).stream()
+                .noneMatch(row -> row.get("progressId") != null), "拒绝附件不能创建环节进度");
+    }
+
     private Map<String, Object> findProject (List<Map<String, Object>> projects, String bizId) {
         return projects.stream()
                 .filter(p -> bizId.equals(p.get("bizId")))

@@ -78,7 +78,7 @@
           >
             <a-icon type="inbox" class="upload-icon" />
             <p class="upload-main">点击或拖拽 zip 压缩包到此处</p>
-            <p class="upload-sub">zip 内含且仅含一个 .shp，须包含同名 .dbf / .shx（.prj 建议一并打包）</p>
+            <p class="upload-sub">zip 内含且仅含一个 .shp，须包含同名 .dbf / .shx；坐标系自动读取同名 .prj，请一并打包</p>
           </a-upload-dragger>
           <div v-else class="file-card">
             <span class="file-icon"><a-icon type="file-zip" /></span>
@@ -88,18 +88,10 @@
             </div>
             <a-button type="link" icon="delete" @click="handleRemove">移除</a-button>
           </div>
-          <a-row :gutter="12" class="upload-after">
-            <a-col :span="12">
-              <a-form-item label="目标表名" :label-col="{ span: 8 }" :wrapper-col="{ span: 16 }">
-                <a-input v-decorator="['tableName']" placeholder="留空取 shp 文件名" />
-              </a-form-item>
-            </a-col>
-            <a-col :span="12">
-              <a-form-item label="SRID" :label-col="{ span: 8 }" :wrapper-col="{ span: 16 }" extra="填 0 表示从 .prj 自动识别">
-                <a-input-number v-decorator="['srid', { initialValue: 4548 }]" :min="0" style="width: 100%" />
-              </a-form-item>
-            </a-col>
-          </a-row>
+          <!-- 坐标系不再让用户选：后端上传后按 .prj 自动识别（标准 EPSG 或登记地方坐标系） -->
+          <a-form-item label="目标表名" :label-col="{ span: 4 }" :wrapper-col="{ span: 20 }" class="upload-after">
+            <a-input v-decorator="['tableName']" placeholder="留空取 shp 文件名" />
+          </a-form-item>
           <a-form-item label="导入引擎" :label-col="{ span: 4 }" :wrapper-col="{ span: 20 }">
             <!-- 说明跟在选项后面，替代原来挂在字段下方的统一注释 -->
             <a-radio-group v-decorator="['importEngine', { initialValue: 'shp2pgsql' }]">
@@ -149,6 +141,7 @@
       <div class="success-title">导入成功</div>
       <div class="success-summary">{{ successInfo.dbName }}.{{ successInfo.tableName }} · {{ successInfo.appendText }} {{ successInfo.rowCountText }} 行</div>
       <div class="success-sub">引擎 {{ successInfo.engine }} · 耗时 {{ successInfo.elapsedText }}</div>
+      <div class="success-sub">坐标系 {{ successInfo.sridText }}</div>
       <div class="success-hint">新库已加入「数据库」下拉列表，关闭后可点击「刷新发现」立即看到新表</div>
     </div>
 
@@ -198,7 +191,7 @@ export default {
       submitting: false,
       resultMsg: '',
       resultOk: false,
-      successInfo: { dbName: '', tableName: '', rowCountText: '0', engine: '', elapsedText: '', appendText: '共' },
+      successInfo: { dbName: '', tableName: '', rowCountText: '0', engine: '', elapsedText: '', appendText: '共', sridText: '' },
       countdown: 3,
       countdownTimer: null
     }
@@ -363,7 +356,7 @@ export default {
         fd.append('existingPolicy', 'append')
       } else {
         if (values.tableName) fd.append('tableName', values.tableName)
-        fd.append('srid', values.srid || 0)
+        // 不传 srid：坐标系由后端按 .prj 自动识别
         if (values.importEngine) fd.append('importEngine', values.importEngine)
         if (this.pgExists) fd.append('existingPolicy', this.policy)
       }
@@ -383,7 +376,8 @@ export default {
             rowCountText: Number(r.rowCount || 0).toLocaleString(),
             engine: r.engine || '-',
             elapsedText: (Number(r.elapsedMs || 0) / 1000).toFixed(1) + ' 秒',
-            appendText: wasAppend ? '追加' : '共'
+            appendText: wasAppend ? '追加' : '共',
+            sridText: this.sridText(r)
           }
           this.phase = 'success'
           this.startCountdown()
@@ -397,6 +391,18 @@ export default {
       } finally {
         this.submitting = false
       }
+    },
+    /**
+     * 导入结果里的坐标系说明。坐标系是后端按 .prj 自动识别的：
+     * prj / prj-custom = 识别到标准坐标系或已登记地方坐标系；
+     * default = 压缩包里没有 .prj，按经纬度处理——数据若不是经纬度坐标必须补 .prj 重导。
+     */
+    sridText (r) {
+      if (r.sridSource === 'default') {
+        return 'EPSG:4326（压缩包里没有 .prj，按经纬度处理；若数据不是经纬度坐标，请把 .prj 一起打包后重新导入）'
+      }
+      const name = r.sridName || (r.srid ? 'EPSG:' + r.srid : '-')
+      return name + '（自动读取 .prj）'
     },
     startCountdown () {
       this.stopCountdown()

@@ -50,8 +50,8 @@
         />
       </div>
 
-      <!-- 结果列表 -->
-      <div class="map-place__list" :class="{ 'has-attr': selectedRows.length }">
+      <!-- 结果列表（选中要素的属性不在这里展示，经 select 事件交给页面放进底部属性表） -->
+      <div class="map-place__list">
         <p v-if="hint" class="map-place__hint">{{ hint }}</p>
         <div
           v-for="(item, index) in results"
@@ -64,33 +64,6 @@
           <span class="map-place__row-name" :title="item.name">{{ item.name }}</span>
         </div>
       </div>
-
-      <!-- 选中要素的属性表（复用拾取查询面板的表格切图） -->
-      <div v-if="selectedRows.length" class="map-place__attr">
-        <div class="map-place__head">
-          <img class="map-place__head-bg" :src="hf.pickTableHead" alt="" aria-hidden="true" />
-          <span class="map-place__th is-name">字段名</span>
-          <span class="map-place__th is-value">字段值</span>
-        </div>
-        <div class="map-place__body">
-          <img class="map-place__body-bg" :src="hf.pickTableBody" alt="" aria-hidden="true" />
-          <div
-            v-for="(row, index) in selectedRows"
-            :key="`${index}-${row.name}`"
-            class="map-place__trow"
-          >
-            <img
-              v-if="index % 2 === 0"
-              class="map-place__trow-bg"
-              :src="hf.tableRow"
-              alt=""
-              aria-hidden="true"
-            />
-            <span class="map-place__td is-name" :title="row.name">{{ row.name }}</span>
-            <span class="map-place__td is-value" :title="row.value">{{ row.value }}</span>
-          </div>
-        </div>
-      </div>
     </section>
   </div>
 </template>
@@ -99,8 +72,7 @@
 import { hf } from '@/assets/screen-blue'
 import * as turf from '@turf/turf'
 import { flashAt } from '../data/locateHighlight'
-import { getModuleSliceContext } from '../data/sliceInfo'
-import { featureSearchMvt } from '@/api/land/landAdmin'
+import { getAction } from '@/api/manage'
 
 /** 实体分组 id（老工作台用的是 placeLocate123，这里换一个避免互相清理） */
 const ENTITY_GROUP_ID = 'placeLocateMap123'
@@ -116,6 +88,33 @@ function toRows (properties) {
   return rows
 }
 
+/** 按名称字段取要素标题；★ 切片表的列名大小写不固定（如 PTXMMC / ptxmmc），不区分大小写取 */
+function pickName (properties, keys) {
+  const lower = {}
+  for (const key in properties) lower[String(key).toLowerCase()] = properties[key]
+  for (const key of keys) {
+    const value = lower[String(key).toLowerCase()]
+    if (value !== undefined && value !== null && String(value).trim()) return String(value).trim()
+  }
+  return ''
+}
+
+/** ArcGIS 要素 → GeoJSON（要素服务型数据源用；与老工作台 getArcgisGeomtry 同逻辑） */
+function arcgisToGeoJson (item, geometryType) {
+  if (geometryType === 'esriGeometryPoint') {
+    return turf.point([item.geometry.x, item.geometry.y]).geometry
+  }
+  if (geometryType === 'esriGeometryPolyline') {
+    const depth = item.geometry.paths[0] && item.geometry.paths[0][0] && Array.isArray(item.geometry.paths[0][0][0])
+    return (depth ? turf.multiLineString(item.geometry.paths) : turf.lineString(item.geometry.paths)).geometry
+  }
+  if (geometryType === 'esriGeometryPolygon') {
+    const depth = Array.isArray(item.geometry.rings[0][0][0])
+    return (depth ? turf.multiPolygon(item.geometry.rings) : turf.polygon(item.geometry.rings)).geometry
+  }
+  return null
+}
+
 export default {
   name: 'MapPlacePanel',
   data () {
@@ -123,10 +122,19 @@ export default {
       hf,
       keyword: '',
       searching: false,
-      /** 切片源是否就绪（大屏图层树就绪后即可搜索） */
-      sliceReady: false,
-      /** 搜索来源标签（地块数据 / 配套数据），随切片源动态解析 */
-      sliceSources: [],
+      /** 地名数据源是否就绪（中台配置解析完成，至少一个数据源可用） */
+      sourceReady: false,
+      /** 中台「地名定位」没有配置数据源 */
+      noConfig: false,
+      /** 数据源就绪前用户输入的关键字，就绪后自动补搜 */
+      pendingKeyword: '',
+      /**
+       * 地名数据源：中台 sysConfig.ShortCut → componentname 'QueryPlaceName' →
+       * dataurl（{dbDataN: 数据源id, fieldsN: 名称字段}）经 metaJson 解析而来。
+       * db 型：{type:'db', field, param}（VRTaskServer 模糊查询参数）；
+       * 要素服务型：{type:'feature', field, url, param}
+       */
+      sources: [],
       /** 搜索结果：{id, name, rows, geometry:{GeoJson}} */
       results: [],
       selectedIndex: -1,
@@ -138,72 +146,207 @@ export default {
   computed: {
     hint () {
       if (this.searching) return '搜索中…'
-      if (!this.sliceReady) return 'MVT 切片源尚未就绪，请稍后再试'
+      if (this.noConfig) return '地名定位未配置数据源，请在中台「快捷功能 → 地名定位」里配置后使用'
+      if (!this.sourceReady) return '地名数据源尚未就绪，请稍后再试'
       if (!this.results.length) return this.keyword ? '未找到匹配结果' : '输入名称后回车搜索'
       return ''
-    },
-    selectedRows () {
-      const selected = this.results[this.selectedIndex]
-      return selected ? selected.rows : []
     }
   },
   created () {
-    this.initSliceSource()
+    this.initDataSource()
   },
   beforeDestroy () {
+    this.$emit('select', [])
     this.clearMapObjects()
   },
   methods: {
     /**
-     * 切片源就绪（地名定位的数据源 = MVT 切片源表）：
-     * 数据管理页联动渲染完成后 getModuleSliceContext 即可用；
-     * 组件 mounted 早于壳层 sceneId 设置，所以延后轮询判定。
+     * 解析中台「地名定位」配置得到数据源（与老工作台 / 插件 QueryPlaceName 同一套）：
+     * sysConfig.ShortCut.children 里 componentname = 'QueryPlaceName' 的项 →
+     * dataurl（{dbDataN: 数据源id, fieldsN: 名称字段}）→ 逐个经
+     * /app/basicinfo/metaJsonByClassId 取元信息：
+     *   Featurcclassid → 要素服务型；
+     *   DBConectionString → 库型，组装 VRTaskServer 模糊查询参数
+     *   （与道路定位插件 getDataSource 的参数结构一致）。
+     * ★ 之前这里搜的是「地块数据 / 配套数据」切片表，没按中台配置走，
+     *   所以图上能拾取到的地名查不出来。
      */
-    initSliceSource () {
-      const check = () => {
-        const land = getModuleSliceContext('land')
-        const facility = getModuleSliceContext('facility')
-        this.sliceSources = [land, facility].filter(Boolean).map((ctx, i) => ({
-          ctx: ctx,
-          label: i === 0 ? '地块数据' : '配套数据'
-        }))
-        this.sliceReady = this.sliceSources.length > 0
-        if (!this.sliceReady) setTimeout(check, 1500)
+    initDataSource () {
+      const config = this.$store.getters.sysConfig || {}
+      const module = config.ShortCut
+      const item = module && module.children
+        ? module.children.find((child) => child.componentname === 'QueryPlaceName')
+        : null
+      let dataParam = null
+      try {
+        dataParam = item && item.dataurl ? JSON.parse(item.dataurl) : null
+      } catch (error) {
+        dataParam = null
       }
-      setTimeout(check, 1000)
+      if (!dataParam) {
+        this.noConfig = true
+        return
+      }
+      Object.keys(dataParam)
+        .filter((key) => key.indexOf('dbData') === 0)
+        .forEach((key) => {
+          const field = dataParam['fields' + key.replace('dbData', '')]
+          if (field) this.resolveSource(dataParam[key], field)
+        })
     },
 
-    /* ---------------- 搜索（MVT 切片源表 featureSearch） ---------------- */
+    /** 数据源 id → 元信息 → sources 里加一项 */
+    resolveSource (id, field) {
+      Promise.resolve()
+        .then(() => getAction('/app/basicinfo/metaJsonByClassId', { id: id, flag: true }))
+        .then((res) => {
+          const meta = res && res.result
+          if (!meta) return
+          if (meta.Featurcclassid) {
+            this.sources.push({
+              type: 'feature',
+              field: field,
+              url: meta.Featurcclassid,
+              param: {
+                f: 'json',
+                spatialReference: { wkid: '4326' },
+                returnGeometry: true,
+                layerOption: 'all',
+                Featurcclassid: meta.Featurcclassid,
+                fieldName: field
+              }
+            })
+          } else if (meta.DBConectionString) {
+            const conn = meta.DBConectionString
+            const firstClass = meta.Datasets && meta.Datasets[0] && meta.Datasets[0].FeatureClasses
+              ? meta.Datasets[0].FeatureClasses[0]
+              : null
+            this.sources.push({
+              type: 'db',
+              field: field,
+              param: {
+                subtask: 'query',
+                datasource: {
+                  type: this.getDataBaseType(conn.DatasourceType),
+                  database: conn.Database,
+                  instance: conn.Instance,
+                  host: conn.Server,
+                  port: parseInt(conn.Port),
+                  user: conn.User,
+                  pwd: conn.Pwd
+                },
+                dataset: meta.Datasets && meta.Datasets[0] ? meta.Datasets[0].DatasetName : '',
+                featureclass: firstClass ? firstClass.TableName : '',
+                resultOffset: 0,
+                maxReturnCount: 50,
+                returnGeometry: true,
+                outFields: field,
+                spatialRel: '',
+                geometry: {}
+              }
+            })
+          }
+          this.sourceReady = this.sources.length > 0
+          // 解析完成前用户已经搜过：自动补搜（见 onSearch）
+          if (this.sourceReady && this.pendingKeyword) {
+            this.pendingKeyword = ''
+            this.onSearch()
+          }
+        })
+        .catch((error) => {
+          console.error('[地名定位] 解析数据源失败', id, error)
+        })
+    },
+
+    /**
+     * 单个数据源按关键字查询，返回 GeoJSON Feature 数组（properties + geometry）。
+     * db 型：POST VRTaskServer（VUE_DATA_SERVER_URL + /stargis/rest/tasks/test/query），
+     *        请求体与道路定位插件完全一致，返回 result.features（WGS84 GeoJSON）；
+     * feature 型：Cesium.QueryTask 查 ArcGIS 要素服务（where 字段 like '%关键字%'）。
+     */
+    querySource (source, keyword) {
+      if (source.type === 'db') {
+        const body = {
+          task: 'test',
+          synchronize: true,
+          inprocess: false,
+          param: Object.assign({}, source.param, {
+            fuzzyValues: [{ field: source.field, value: keyword }]
+          })
+        }
+        return fetch(window._CONFIG.VUE_DATA_SERVER_URL + '/stargis/rest/tasks/test/query', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        })
+          .then((res) => res.json())
+          .then((res) => {
+            // 数据服务出错（如「打开数据源异常」）时抛出来，别显示成「未找到匹配结果」
+            if (!res || res.vrcode !== 0) throw new Error((res && res.vrmsg) || '数据服务无响应')
+            return res.result && Array.isArray(res.result.features) ? res.result.features : []
+          })
+      }
+      const Cesium = window.Cesium
+      if (!Cesium) return Promise.resolve([])
+      const param = Object.assign({}, source.param, {
+        where: encodeURI(source.field + " like '%" + keyword + "%'")
+      })
+      let url = source.url + '/0/query'
+      if (window.secretkey) url += '?secretkey=' + window.secretkey
+      return new Cesium.QueryTask(url).execute(new Cesium.Query(param)).then((data) => {
+        const features = []
+        if (data && data.features) {
+          data.features.forEach((raw, index) => {
+            if (index >= 100) return
+            const name = raw.attributes[source.field]
+            const geometry = arcgisToGeoJson(raw, data.geometryType)
+            if (name && geometry) features.push({ properties: { [source.field]: name }, geometry: geometry })
+          })
+        }
+        return features
+      })
+    },
+
+    /* ---------------- 搜索 ---------------- */
     onSearch () {
       const keyword = (this.keyword || '').trim()
-      if (!keyword || !this.sliceReady) return
+      if (!keyword) return
+      // 数据源还在解析（中台 metaJson 较慢）：先记下关键字，解析完成后自动补搜，
+      // 否则刚打开面板就搜索会被静默忽略，还会误显示「未找到匹配结果」
+      if (!this.sourceReady) {
+        if (this.noConfig) return
+        this.pendingKeyword = keyword
+        this.searching = true
+        return
+      }
       this.clearMapObjects()
       this.results = []
       this.selectedIndex = -1
+      this.$emit('select', [])
       this.searching = true
-      let pending = this.sliceSources.length
-      this.sliceSources.forEach(({ ctx, label }) => {
-        featureSearchMvt({
-          source: ctx.info.source,
-          table: ctx.info.table,
-          keyword: keyword,
-          limit: 50
-        })
-          .then((res) => {
-            if (!res || !res.success || !Array.isArray(res.result)) return
-            res.result.forEach((item, index) => {
-              const props = item.properties || {}
-              const geojson = item.geojson ? JSON.parse(item.geojson) : null
+      let pending = this.sources.length
+      this.sources.forEach((source, sourceIndex) => {
+        // 用 Promise 包一层：查询同步抛错时也能走到 finally，
+        // 否则 searching 永远为 true、面板一直显示「搜索中…」
+        Promise.resolve()
+          .then(() => this.querySource(source, keyword))
+          .then((features) => {
+            features.forEach((feature, index) => {
+              const props = feature.properties || {}
+              const geojson = feature.geometry
               if (!geojson) return
               this.results.push({
-                id: label + '-' + index,
-                name: String(props.crzdbh || props.ptxmmc || props.dkm || props.dkmc || ('要素 ' + (index + 1))),
+                id: sourceIndex + '-' + index,
+                name: pickName(props, [source.field]) || ('要素 ' + (index + 1)),
                 rows: toRows(props),
                 geometry: { GeoJson: geojson }
               })
             })
           })
-          .catch(() => {})
+          .catch((error) => {
+            console.error('[地名定位] 搜索失败', error)
+            this.$screenToast && this.$screenToast.info('地名搜索失败：' + ((error && error.message) || '请稍后重试'))
+          })
           .finally(() => { if (--pending === 0) this.searching = false })
       })
     },
@@ -212,6 +355,8 @@ export default {
     selectResult (index) {
       this.selectedIndex = index
       const item = this.results[index]
+      // 选中要素的属性交给页面（放进底部属性表展示）
+      this.$emit('select', item ? item.rows : [])
       if (!item) return
       this.clearMapObjects()
       this.drawSelected(item, item.id)
@@ -235,6 +380,9 @@ export default {
       } else if (geoJson.type === 'MultiLineString' || geoJson.type === 'LineString') {
         const coords = geoJson.coordinates.flat()
         lonLat = coords.length === 2 ? coords : coords[Math.floor(coords.length / 2 - 1)]
+      } else if (geoJson.type === 'Point') {
+        // 点要素：标签贴在点上（缺这一支时点要素只画点、不显示名称）
+        lonLat = geoJson.coordinates
       }
 
       Cesium.GeoJsonDataSource.load(geoJson).then((dataSource) => {
@@ -267,8 +415,21 @@ export default {
               depthTestEnabled: false,
               clampToS3M: true
             })
-          } else if (entity.point || entity.label) {
-            // 点要素：定位标签（Cesium 原生 label，随要素画在 group 里）
+          } else if (entity.point || entity.billboard) {
+            // 点要素（中台配置的地名层多为点）：青色圆点 + 白边，贴地、不被遮挡。
+            // ★ SuperMap 版 Cesium 把 GeoJSON 点加载成 billboard（图标）而不是 point，两种都要认
+            viewer.entities.add({
+              parent: group,
+              position: entity.position,
+              point: {
+                pixelSize: 16,
+                color: Cesium.Color.AQUA,
+                outlineColor: Cesium.Color.WHITE,
+                outlineWidth: 2,
+                heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+                disableDepthTestDistance: Number.POSITIVE_INFINITY
+              }
+            })
           }
         })
         if (lonLat) {
@@ -281,6 +442,8 @@ export default {
               showBackground: true,
               horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
               verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+              // 标签抬到点标记上方，否则背景框正好盖住点
+              pixelOffset: new Cesium.Cartesian2(0, -14),
               disableDepthTestDistance: 700000.0
             }
           })
@@ -420,11 +583,6 @@ export default {
     bottom: 30px;
     overflow-y: auto;
     overflow-x: hidden;
-
-    // 属性表显示时给底部让位（属性区 320 高 + 10 间距）
-    &.has-attr {
-      bottom: 350px;
-    }
   }
 
   &__hint {
@@ -465,107 +623,6 @@ export default {
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
-  }
-
-  /* ---------------- 选中要素属性表（同拾取查询面板） ---------------- */
-  // 属性区 320 高（表头 36 + 表体 284）；宽度随外层 __attr 的左右锚定走
-  &__attr {
-    position: absolute;
-    left: 20px;
-    right: 20px;
-    bottom: 30px;
-    height: 320px;
-  }
-
-  // 表头 / 表体左右双向锚定（原来是 left:0 + width:360）
-  &__head {
-    position: absolute;
-    left: 0;
-    right: 0;
-    top: 0;
-    height: 36px;
-  }
-
-  &__head-bg {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 100%;
-    height: 36px;
-    display: block;
-    pointer-events: none;
-  }
-
-  &__th {
-    position: absolute;
-    top: 8px;
-    font-size: var(--screen-font-sm);
-    line-height: 20px;
-    color: #ffffff;
-    white-space: nowrap;
-
-    // 30/360、161/360（设计稿 px → 内容宽百分比）
-    &.is-name { left: 8.3333%; }
-    &.is-value { left: 44.7222%; }
-  }
-
-  &__body {
-    position: absolute;
-    left: 0;
-    right: 0;
-    top: 36px;
-    bottom: 0;
-    overflow-y: auto;
-    overflow-x: hidden;
-  }
-
-  &__body-bg {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 100%;
-    height: 100%;
-    display: block;
-    pointer-events: none;
-  }
-
-  &__trow {
-    position: relative;
-    width: 100%;
-    height: 46px;
-  }
-
-  &__trow-bg {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 100%;
-    height: 46px;
-    display: block;
-    pointer-events: none;
-  }
-
-  &__td {
-    position: absolute;
-    top: 12px;
-    font-size: var(--screen-font-sm);
-    line-height: 20px;
-    color: #82c6ff;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    font-variant-numeric: tabular-nums;
-
-    // 与表头同一套百分比（列位置 + 列宽都随面板宽度变化）
-    &.is-name {
-      left: 8.3333%;
-      width: 33.3333%;
-    }
-
-    &.is-value {
-      left: 44.7222%;
-      width: 52.7778%;
-    }
   }
 }
 </style>

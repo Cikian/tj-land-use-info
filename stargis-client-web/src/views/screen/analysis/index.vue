@@ -33,23 +33,23 @@
         坐标标注 <coordinate-label> / 清除标注 <delete-label>，btnClick 进 /
         退），面板里放四枚自绘功能按钮；管线标注 / 坐标标注的表单弹窗
         （PipeMarkPop / CoordinateLabelPop）在 __host 内挂载，由引擎经总线
-        拉起。清除标注 = 一键清扫：先清自绘埋深标注，再触发 DeleteLabel
-        引擎（插件自带「确定清扫全部？」确认框）。
+        拉起。清除标注通过标注对象 windowClose 清理全部标注与渲染监听。
         配置来自 sysConfig['PipeManager'] + sysConfig['Common'] 两个模块
         （坐标标注在 Common 家族），一并摊平。
       · 埋深标注 depthLabel —— **页面自实现**（参照旧系统 soilLabel.js：
         插件这版没打包 DepthLabel 组件，混淆字符串表解码已核实）。进入
-        拾取模式后点管线 → scene.pick 读 QSMS / ZZMS 属性 → 取折线首末
-        顶点（取不到退化拾取点）画「起点埋深 / 终点埋深」两个 Cesium
-        文字标注，实体 id 记入 _depthLabels；「清除标注」按钮先清这批
+        拾取模式后点管线 → 先读 S3M 图层属性里的 QSMS / ZZMS，图层没有内嵌
+        属性时按图层树 id 走中台 + JNI 服务查属性行（与管线标注同链路）→
+        取折线首末顶点（取不到退化拾取点）画「起点埋深 / 终点埋深」两个
+        Cesium 文字标注，实体 id 记入 _depthLabels；「清除标注」按钮先清这批
         自绘标注，再切插件的删除模式删插件标注。
       · 横 / 纵断面 sectionH / sectionV —— 共用 PipeManager 的
         SectionalAnalysis 引擎：卡片弹出插件内嵌模式清单，程序选择对应模式；
         横断面画切线，纵断面点选管线，结果由插件自身生成。
 
-    待接入（爆管 / 开挖 / 流向 / 净距 / 覆土等）：引擎与弹窗组件
-    同样全局注册自 stargis-function，按同款模式逐个补，写法参照本页
-    pipeline / label 分支与 map/index.vue 的 PLUGIN_TOOLS 注册表。
+    已接入（净距 / 覆土 / 流向 / 爆管 / 开挖）：各自的地图引擎与结果弹窗
+    由本页按激活工具挂载；结果表按功能停靠到右侧或底部属性表。
+    成熟度分析使用本页的图层开关；配套估算沿用旧版 ptgsManager.js 公式。
   -->
   <div class="analysis-screen" :style="panelStyle" @pointerdown.capture="startSectionResultDrag">
     <!--
@@ -143,7 +143,8 @@
     <!--
       爆管分析 = BurstAnalysis（PipeManager 家族）：road 式引擎 +
       BurstAnalysisPop 结果弹窗（showBurstPop 总线事件开合），拾取爆管
-      点后出关阀方案与影响分析。配置键 BurstAnalysis。
+      点后出关阀方案与影响分析。配置键 BurstAnalysis。结果表与净距 /
+      覆土同口径停靠到底部属性表（见 dockBurstResult），右侧只留操作按钮。
     -->
     <burst-analysis
       v-if="pipePopConfig.BurstAnalysis"
@@ -155,7 +156,9 @@
     <!--
       开挖分析 = ExcavationAnalysis（PipeManager 家族）：road 式引擎 +
       ExcavationAnalysisPop 结果弹窗（showExcavatePop / showExcatatePop
-      两个事件名拼写并存，接入时都发）。配置键 ExcavationAnalysis。
+      两个事件名拼写并存，接入时都发），绘制范围后出受影响管线。结果表
+      与爆管同口径停靠到底部属性表（见 dockPopResult），右侧只留深度与
+      开挖 / 清除操作。配置键 ExcavationAnalysis。
     -->
     <excavation-analysis
       v-if="pipePopConfig.ExcavationAnalysis"
@@ -192,8 +195,8 @@
         class="analysis-screen__engine-host stage-hit"
         :class="{ 'is-idle': !pipeActive && !activeSectionMode, 'is-front': !!activeSectionMode }"
       >
-        <pipe-statistics v-if="pipeConfig" ref="pipeStatisticsEngine" :config-min="pipeConfig" />
-        <sectional-analysis v-if="sectionConfig" ref="sectionalEngine" :config-min="sectionConfig" />
+        <pipe-statistics v-show="pipeActive" v-if="pipeConfig" ref="pipeStatisticsEngine" :config-min="pipeConfig" />
+        <sectional-analysis v-show="!!activeSectionMode" v-if="sectionConfig" ref="sectionalEngine" :config-min="sectionConfig" />
       </div>
 
       <!-- 右面板壳：只负责标题与容器，功能面板由各工具分支填充 -->
@@ -208,11 +211,46 @@
           <!-- ★ 管线统计：五个统计结果弹窗（自含，自行监听总线显隐）。
                弹窗无自己的配置就不挂载（v-if 守卫，同引擎口径）。 -->
           <template v-if="activeTool === 'pipeline'">
-            <property-pop v-if="pipePopConfig.xzanalyse" ref="stat_xzanalyse" :config-min="pipePopConfig.xzanalyse" @hook:mounted="dockStatisticsResult('xzanalyse')" @hook:beforeDestroy="releaseStatisticsResult('xzanalyse')" />
-            <diameter-pop v-if="pipePopConfig.gjanalyse" ref="stat_gjanalyse" :config-min="pipePopConfig.gjanalyse" @hook:mounted="dockStatisticsResult('gjanalyse')" @hook:beforeDestroy="releaseStatisticsResult('gjanalyse')" />
-            <material-pop v-if="pipePopConfig.czanalyse" ref="stat_czanalyse" :config-min="pipePopConfig.czanalyse" @hook:mounted="dockStatisticsResult('czanalyse')" @hook:beforeDestroy="releaseStatisticsResult('czanalyse')" />
-            <diameterSect-pop v-if="pipePopConfig.gjfdanalyse" ref="stat_gjfdanalyse" :config-min="pipePopConfig.gjfdanalyse" @hook:mounted="dockStatisticsResult('gjfdanalyse')" @hook:beforeDestroy="releaseStatisticsResult('gjfdanalyse')" />
-            <depthSect-pop v-if="pipePopConfig.msfdanalyse" ref="stat_msfdanalyse" :config-min="pipePopConfig.msfdanalyse" @hook:mounted="dockStatisticsResult('msfdanalyse')" @hook:beforeDestroy="releaseStatisticsResult('msfdanalyse')" />
+            <property-pop
+              v-if="pipePopConfig.xzanalyse"
+              ref="stat_xzanalyse"
+              :config-min="pipePopConfig.xzanalyse"
+              @hook:beforeCreate="beginStatisticsListeners('xzanalyse')"
+              @hook:created="finishStatisticsListeners('xzanalyse')"
+              @hook:mounted="dockStatisticsResult('xzanalyse')"
+              @hook:beforeDestroy="releaseStatisticsPlugin('xzanalyse')" />
+            <diameter-pop
+              v-if="pipePopConfig.gjanalyse"
+              ref="stat_gjanalyse"
+              :config-min="pipePopConfig.gjanalyse"
+              @hook:beforeCreate="beginStatisticsListeners('gjanalyse')"
+              @hook:created="finishStatisticsListeners('gjanalyse')"
+              @hook:mounted="dockStatisticsResult('gjanalyse')"
+              @hook:beforeDestroy="releaseStatisticsPlugin('gjanalyse')" />
+            <material-pop
+              v-if="pipePopConfig.czanalyse"
+              ref="stat_czanalyse"
+              :config-min="pipePopConfig.czanalyse"
+              @hook:beforeCreate="beginStatisticsListeners('czanalyse')"
+              @hook:created="finishStatisticsListeners('czanalyse')"
+              @hook:mounted="dockStatisticsResult('czanalyse')"
+              @hook:beforeDestroy="releaseStatisticsPlugin('czanalyse')" />
+            <diameterSect-pop
+              v-if="pipePopConfig.gjfdanalyse"
+              ref="stat_gjfdanalyse"
+              :config-min="pipePopConfig.gjfdanalyse"
+              @hook:beforeCreate="beginStatisticsListeners('gjfdanalyse')"
+              @hook:created="finishStatisticsListeners('gjfdanalyse')"
+              @hook:mounted="dockStatisticsResult('gjfdanalyse')"
+              @hook:beforeDestroy="releaseStatisticsPlugin('gjfdanalyse')" />
+            <depthSect-pop
+              v-if="pipePopConfig.msfdanalyse"
+              ref="stat_msfdanalyse"
+              :config-min="pipePopConfig.msfdanalyse"
+              @hook:beforeCreate="beginStatisticsListeners('msfdanalyse')"
+              @hook:created="finishStatisticsListeners('msfdanalyse')"
+              @hook:mounted="dockStatisticsResult('msfdanalyse')"
+              @hook:beforeDestroy="releaseStatisticsPlugin('msfdanalyse')" />
           </template>
           <!-- ★ 净距分析：DistanceAnalysisPop 结果弹窗（引擎拾取后经
                showDistancePop 拉起） -->
@@ -242,20 +280,34 @@
             <flow-direction-analysis-pop v-if="pipePopConfig.FlowDirectionAnalysis" :config-min="pipePopConfig.FlowDirectionAnalysis" />
           </template>
           <!-- ★ 爆管分析：BurstAnalysisPop 结果弹窗（引擎拾取爆管点后经
-               showBurstPop 拉起） -->
+               showBurstPop 拉起）；右侧只留爆管 / 清除 / 位置三个操作，
+               结果头 + 阀门计数 + 关阀表停靠到底部属性表 -->
           <template v-else-if="activeTool === 'burst'">
-            <burst-analysis-pop v-if="pipePopConfig.BurstAnalysis" :config-min="pipePopConfig.BurstAnalysis" />
+            <burst-analysis-pop
+              v-if="pipePopConfig.BurstAnalysis"
+              ref="burstPop"
+              :config-min="pipePopConfig.BurstAnalysis"
+              @hook:mounted="dockBurstResult"
+              @hook:beforeDestroy="releaseBurstResult"
+            />
           </template>
           <!-- ★ 开挖分析：ExcavationAnalysisPop 结果弹窗（引擎拾取后经
-               showExcavatePop / showExcatatePop 拉起） -->
+               showExcavatePop / showExcatatePop 拉起）；右侧只留开挖深度 /
+               开挖 / 清除，结果头 + 面积土方量 + 结果表停靠到底部属性表 -->
           <template v-else-if="activeTool === 'excavation'">
-            <excavation-analysis-pop v-if="pipePopConfig.ExcavationAnalysis" :config-min="pipePopConfig.ExcavationAnalysis" />
+            <excavation-analysis-pop
+              v-if="pipePopConfig.ExcavationAnalysis"
+              ref="excavationPop"
+              :config-min="pipePopConfig.ExcavationAnalysis"
+              @hook:mounted="dockExcavationResult"
+              @hook:beforeDestroy="releaseExcavationResult"
+            />
           </template>
           <!-- ★ 标注管理：管线标注 / 坐标标注的表单弹窗（引擎 btnClick 经
                总线拉起）；清除标注无弹窗，直接在地图上点选删除。 -->
           <template v-else-if="activeTool === 'label'">
-            <pipe-mark-pop v-if="pipePopConfig.PipeMark" :config-min="pipePopConfig.PipeMark" />
-            <coordinate-label-pop v-if="pipePopConfig.CoordinateLabel" :config-min="pipePopConfig.CoordinateLabel" />
+            <pipe-mark-pop v-if="pipePopConfig.PipeMark" ref="pipeMarkPop" :config-min="pipePopConfig.PipeMark" />
+            <coordinate-label-pop v-if="pipePopConfig.CoordinateLabel" ref="coordinateLabelPop" :config-min="pipePopConfig.CoordinateLabel" />
           </template>
           <!-- ★ 成熟度分析（预留面板）：图层开关列表来自 MATURITY_LAYERS
                配置点，图层显隐调用在 toggleMaturityLayer（TODO 接入点）；
@@ -297,10 +349,6 @@
                   <span>市政配套费估算区间</span>
                   <b>{{ estimateResult.low }} ~ {{ estimateResult.high }}</b>
                   <i>万元</i>
-                </div>
-                <div class="analysis-screen__estimate-row">
-                  <span>出让金（亿元）</span>
-                  <b>{{ estimateResult.crj }}</b>
                 </div>
                 <p class="analysis-screen__estimate-note">按出让金的 35% ~ 65% 估算，结果单位为万元</p>
               </template>
@@ -412,12 +460,24 @@
         :style="{ '--coverage-table-height': `${Math.max(40, layout.bottom.size - 220)}px` }"
       ></div>
       <div
+        v-show="burstResultVisible"
+        ref="burstResultHost"
+        class="analysis-screen__analysis-results"
+        :style="{ '--coverage-table-height': `${Math.max(40, layout.bottom.size - 140)}px` }"
+      ></div>
+      <div
+        v-show="excavationResultVisible"
+        ref="excavationResultHost"
+        class="analysis-screen__analysis-results"
+        :style="{ '--coverage-table-height': `${Math.max(40, layout.bottom.size - 140)}px` }"
+      ></div>
+      <div
         v-show="statisticsResultVisible"
         ref="statisticsResultHost"
         class="analysis-screen__analysis-results"
         :style="{ '--coverage-table-height': `${Math.max(40, layout.bottom.size - 220)}px` }"
       ></div>
-      <p v-if="!coverageResultVisible && !distanceResultVisible && !statisticsResultVisible" class="analysis-screen__coverage-empty">暂无数据</p>
+      <p v-if="!coverageResultVisible && !distanceResultVisible && !burstResultVisible && !excavationResultVisible && !statisticsResultVisible" class="analysis-screen__coverage-empty">暂无数据</p>
     </screen-bottom-dock>
   </div>
 </template>
@@ -425,7 +485,12 @@
 <script>
 import AnalysisToolPanel, { ANALYSIS_TOOLS } from './AnalysisToolPanel.vue'
 import { queryLandAdminPage } from '@/api/land/landAdmin'
-import { estimateLandCode, readEstimateLand } from './estimate'
+import { estimateLandCode, readEstimateLand, estimateRange } from './estimate'
+import { clearPluginLabels, readDepth } from './labels'
+import { getLayerTreePop } from '@/views/screen/layerTreeBridge'
+import { getAction } from '@/api/manage'
+import { axios } from '@/utils/request'
+import { installStatisticsLegend, captureStatisticsListeners } from './statistics'
 import { hf } from '@/assets/screen-blue'
 import {
   ScreenResizeBar,
@@ -447,6 +512,41 @@ import {
 const MATURITY_LAYERS = [
   // 示例：{ label: '成熟度一级地块', code: 'MATURE_LEVEL_1' },
 ]
+
+/** 请求封装正常返回已解包的 body；若拿到的是 axios 原始响应（带 status/config）则取 data。 */
+function unwrapBody (response) {
+  return response && response.config && response.status !== undefined ? response.data : response
+}
+
+/** 管线标注：按字段代码（大小写不敏感）从属性行取值，空值显示为空串。 */
+function pipeMarkFieldValue (row, fieldCode) {
+  const key = String(fieldCode === undefined ? '' : fieldCode).toUpperCase()
+  const value = row[key]
+  return value === undefined || value === null ? '' : String(value)
+}
+
+/**
+ * 停靠到底部属性表的插件结果弹窗（见 dockPopResult）：
+ * popRef / hostRef —— 右侧弹窗与底部宿主的 ref；
+ * dataKey —— 插件持有结果行的字段，非空即展开底部；
+ * visibleKey —— 本页的停靠显隐状态；groupClass —— 底部结果组容器类名。
+ */
+const RESULT_DOCKS = {
+  burst: {
+    popRef: 'burstPop',
+    hostRef: 'burstResultHost',
+    dataKey: 'burstdata',
+    visibleKey: 'burstResultVisible',
+    groupClass: 'analysis-screen__burst-result-group'
+  },
+  excavation: {
+    popRef: 'excavationPop',
+    hostRef: 'excavationResultHost',
+    dataKey: 'excatatedata',
+    visibleKey: 'excavationResultVisible',
+    groupClass: 'analysis-screen__excavation-result-group'
+  }
+}
 
 export default {
   name: 'AnalysisScreen',
@@ -471,6 +571,9 @@ export default {
       coverageResultVisible: false,
       /** 净距分析表格停靠状态，表格数据仍由 DistanceAnalysisPop 持有。 */
       distanceResultVisible: false,
+      /** 爆管 / 开挖分析结果表停靠状态，表格数据仍由插件弹窗持有。 */
+      burstResultVisible: false,
+      excavationResultVisible: false,
       statisticsResultVisible: false,
       /**
        * 管线统计引擎配置（sysConfig['PipeManager'] → PipeStatistics 项）。
@@ -632,7 +735,10 @@ export default {
   beforeDestroy () {
     this.releaseCoverageResult()
     this.releaseDistanceResult()
+    this.releaseBurstResult()
+    this.releaseExcavationResult()
     this.releaseAllStatisticsResults()
+    Object.keys(this._statisticsListeners || {}).forEach(key => this.releaseStatisticsPlugin(key))
     this.endSectionResultDrag()
     if (this._sectionPopupObserver) {
       this._sectionPopupObserver.disconnect()
@@ -680,6 +786,25 @@ export default {
       this.coverageResultVisible = false
     },
 
+    beginStatisticsListeners (key) {
+      if (!this._statisticsListeners) this._statisticsListeners = {}
+      this._statisticsListeners[key] = { finish: captureStatisticsListeners(this.$bus, key) }
+    },
+
+    finishStatisticsListeners (key) {
+      const entry = this._statisticsListeners && this._statisticsListeners[key]
+      if (entry) entry.remove = entry.finish()
+    },
+
+    releaseStatisticsPlugin (key) {
+      this.releaseStatisticsResult(key)
+      const entry = this._statisticsListeners && this._statisticsListeners[key]
+      if (entry) {
+        if (entry.remove) entry.remove()
+        delete this._statisticsListeners[key]
+      }
+    },
+
     /** 原样停靠五类统计结果，保留插件通过 DOM 生成表格及图表、导出事件。 */
     dockStatisticsResult (key) {
       this.$nextTick(() => {
@@ -707,6 +832,12 @@ export default {
         const dataKey = { xzanalyse: 'propertydata', gjanalyse: 'diameterdata', czanalyse: 'materialdata', gjfdanalyse: 'diametersectdata', msfdanalyse: 'depthdata' }[key]
         const chartKey = { xzanalyse: 'pipePropertyAnaShow', gjanalyse: 'pipeDiameterAnaShow', czanalyse: 'pipeMaterialAnaShow', gjfdanalyse: 'pipeDiameterSectAnaShow', msfdanalyse: 'pipeDepthAnaShow' }[key]
         const entry = { plugin, header, content, parent, next, group, chart, chartParent, chartNext, chartViewport, chartKey, hasResult: false }
+        // 五类插件在 created 已用 $on 注册，isShow 的 watch 会重复注册同一事件。
+        // 保留首次监听，避免每次开合都增加回调，销毁时由实例归属记录解绑。
+        const subscribe = plugin.popShowControl
+        plugin.popShowControl = () => {}
+        entry.restoreSubscription = () => { plugin.popShowControl = subscribe }
+        entry.restoreLegend = installStatisticsLegend(plugin, key, window)
         if (!this._statisticsResults) this._statisticsResults = {}
         this._statisticsResults[key] = entry
         const resultPanel = content.querySelector('[id$="Panel"]') || content
@@ -769,6 +900,8 @@ export default {
       entry.stopWatch()
       entry.stopChartWatch()
       entry.resizeObserver.disconnect()
+      entry.restoreLegend()
+      entry.restoreSubscription()
       entry.content.style.display = ''
       if (entry.chart) {
         const canvas = entry.chart.querySelector('[id^="main"]')
@@ -848,6 +981,69 @@ export default {
       this.distanceResultVisible = false
       this._distanceWasVisible = false
     },
+
+    /**
+     * 爆管 / 开挖两家结果弹窗同构（BurstAnalysisPop / ExcavationAnalysisPop）：
+     * .pop-body 里操作行之后依次是 .resultPanel 结果头（含导出）、指标行
+     * （阀门数 / 开挖面积与土方量）、.property-panel-color 结果表。把这三块
+     * 原节点搬到底部属性表，保留插件的导出与表格行事件；操作按钮仍留在
+     * 右侧面板。显隐 = isShow 且有结果行：新结果自动展开，清除（插件清空
+     * 数据）或关弹窗自动收起。配置见 RESULT_DOCKS。
+     */
+    dockPopResult (key) {
+      const conf = RESULT_DOCKS[key]
+      this.releasePopResult(key)
+      const plugin = this.$refs[conf.popRef]
+      const host = this.$refs[conf.hostRef]
+      if (!plugin || !host || this._isBeingDestroyed) return
+      const start = plugin.$el.querySelector('.pop-body > .resultPanel')
+      if (!start) return
+      const parent = start.parentNode
+      const next = start.nextSibling
+      const nodes = []
+      for (let node = start; node; node = node.nextSibling) if (node.nodeType === 1) nodes.push(node)
+      const group = document.createElement('div')
+      group.className = conf.groupClass
+      host.appendChild(group)
+      nodes.forEach(node => group.appendChild(node))
+      const entry = { nodes, parent, next, group, watchs: [] }
+      if (!this._popResults) this._popResults = {}
+      this._popResults[key] = entry
+      const sync = () => {
+        const visible = !!plugin.isShow && Array.isArray(plugin[conf.dataKey]) && plugin[conf.dataKey].length > 0
+        if (visible === this[conf.visibleKey]) return
+        this[conf.visibleKey] = visible
+        this.layout.setCollapsed('bottom', !visible)
+      }
+      entry.watchs = [
+        plugin.$watch('isShow', () => this.$nextTick(sync)),
+        plugin.$watch(conf.dataKey, () => this.$nextTick(sync), { deep: true })
+      ]
+      sync()
+    },
+
+    /** 切换工具或离页前归还 Vue 所属节点，让插件按自己的生命周期销毁。 */
+    releasePopResult (key) {
+      const conf = RESULT_DOCKS[key]
+      const entry = this._popResults && this._popResults[key]
+      if (entry) {
+        entry.watchs.forEach(stop => stop())
+        if (entry.next && entry.next.parentNode === entry.parent) {
+          entry.nodes.forEach(node => entry.parent.insertBefore(node, entry.next))
+        } else {
+          entry.nodes.forEach(node => entry.parent.appendChild(node))
+        }
+        entry.group.remove()
+        delete this._popResults[key]
+      }
+      if (this[conf.visibleKey]) this.layout.setCollapsed('bottom', true)
+      this[conf.visibleKey] = false
+    },
+
+    dockBurstResult () { this.dockPopResult('burst') },
+    releaseBurstResult () { this.releasePopResult('burst') },
+    dockExcavationResult () { this.dockPopResult('excavation') },
+    releaseExcavationResult () { this.releasePopResult('excavation') },
 
     /** 插件异步显示出图时将结果窗居中；同一显示周期只定位一次，用户拖动不受影响。 */
     syncSectionPopupPosition () {
@@ -1088,6 +1284,8 @@ export default {
         if (key === keepKey) return
         const engine = this.$refs[key + 'Engine']
         try { if (engine && engine.checked) engine.cancelChecked() } catch (error) { /* 地图未就绪时复位失败可忽略 */ }
+        // 插件使用 $once 接总线，重复关闭会消耗尚未打开的监听，直接同步公开弹窗状态。
+        if (key === 'pipeMark' || key === 'coordinateLabel') this.syncLabelPopup(key, false)
       })
       // 埋深标注 / 配套估算的拾取模式（页面自实现）随其它引擎一起复位
       if (keepKey !== 'depthLabel' && this._depthLabelHandler) this.stopDepthLabelPick()
@@ -1129,8 +1327,7 @@ export default {
      *   再点同一枚 = 退出；表单弹窗由引擎经总线拉起；
      *   埋深标注 —— 页面自实现（toggleDepthLabel，插件无此组件）；
      *   清除标注 —— 一键清空全部标注（旧系统 labelManager.clearLabel 的
-     *   语义）：先清本页自绘的埋深标注，再触发插件的 DeleteLabel 引擎——
-     *   插件内含「确定清扫全部？」确认框，清扫它自绘的管线 / 坐标标注。
+     *   语义），通过各标注对象 windowClose 同时清理浮层和渲染监听。
      */
     toggleLabelTool (item) {
       if (item.key === 'depthLabel') {
@@ -1138,40 +1335,13 @@ export default {
         return
       }
       if (item.key === 'deleteLabel') {
-        // 清除标注 = 一键清空全部标注：
-        //   ① 本页自绘的埋深标注（clearDepthLabels 逐个移除，计数）；
-        //   ② 关掉插件还开着的标注工具条（PipeMarkPop，showPipeMarkPop
-        //      false 收起——已证实的总线契约）；
-        //   ③ viewer.entities 里带文字标注的实体做静默卫生清扫（不计数——
-        //      同一标注可能同时有实体与浮层两份，计两次会虚高）；
-        //   ④ 插件的 HTML 浮层标注（clearPluginLabelOverlays 找到每个
-        //      浮层**真正的 X 关闭钮**点它——插件自己清理状态与 DOM，
-        //      后续标注不受影响。真机教训：直接删节点会误删插件放标注的
-        //      共享容器，之后新标注全部 append 进脱离文档的容器、再也
-        //      显示不出来；所以绝不删节点、只点关闭钮）。
-        const cleared = this.clearDepthLabels()
+        // 删除引擎是逐个点选删除模式，全量清除应调用标注对象自己的关闭方法。
+        this.resetEngineStates('')
+        const cleared = this.clearDepthLabels() + this.clearPluginLabelOverlays()
         this.$bus.$emit('showPipeMarkPop', false)
-        const viewer = window.viewer
-        if (viewer) {
-          const toRemove = []
-          viewer.entities.values.forEach((entity) => {
-            if (entity.label) toRemove.push(entity.id)
-          })
-          toRemove.forEach((id) => {
-            try { viewer.entities.removeById(id) } catch (error) { /* 忽略 */ }
-          })
-        }
-        const engine = this.$refs.deleteLabelEngine
-        if (engine && typeof engine.btnClick === 'function') {
-          try { engine.btnClick() } catch (error) { /* 插件清扫失败不影响前面 */ }
-        }
-        const overlayCleared = this.clearPluginLabelOverlays()
-        const total = cleared + overlayCleared
-        if (total) {
-          this.$screenToast.success('已清除标注 ' + total + ' 处')
-        } else {
-          this.$screenToast.info('当前没有可清除的标注')
-        }
+        this.$bus.$emit('showLabelPop', false)
+        if (cleared) this.$screenToast.success('已清除标注 ' + cleared + ' 处')
+        else this.$screenToast.info('当前没有可清除的标注')
         return
       }
       // 管线标注 / 坐标标注：road 式引擎（表单弹窗由引擎经总线拉起）
@@ -1187,10 +1357,15 @@ export default {
       if (this.activeLabelTool === item.key) {
         // 再点同一枚 = 退出标注模式
         try { engine.btnClick() } catch (error) { /* 与开启同款兜底 */ }
+        this.syncLabelPopup(item.key, false)
         this.activeLabelTool = ''
         return
       }
       this.resetEngineStates(item.key)
+      if (item.key === 'pipeMark') {
+        this.patchPipeMarkUrls()
+        this.wrapPipeMarkSureButton()
+      }
       try {
         engine.btnClick()
       } catch (error) {
@@ -1201,6 +1376,62 @@ export default {
         return
       }
       this.activeLabelTool = engine.checked ? item.key : ''
+      this.$nextTick(() => {
+        if (this.activeLabelTool === item.key) this.syncLabelPopup(item.key, true)
+      })
+    },
+
+    /**
+     * 管线标注弹窗打开时按 dataurl（格式「[名称_]图层树id_FeatureClassID」）取
+     * 树 id 去中台 metaJsonByTreeId 查该图层的库表连接，再据此拉字段表。
+     * GIS 功能配置里存的树 id（e9a523d0…）是旧场景的，中台查不到会返回
+     * Index: 0, Size: 0，字段表出不来；弹窗自带的接口路径还少了 ByTreeId。
+     * 这里按当前图层树把 line / point / well 换成真实的「管线 / 管点」节点
+     * id（各类管线库表结构相同，字段表只取一次做模板），并修正接口路径。
+     */
+    patchPipeMarkUrls () {
+      const popup = this.$refs.pipeMarkPop
+      const tree = getLayerTreePop()
+      if (!popup || !popup.url || !tree || !Array.isArray(tree.treeData) || !tree.treeData.length) return
+      // 节点名形如「线上-管线-中水管线 / 线上-管线-中水管点」，都带「管线-」前缀，
+      // 按结尾匹配才能区分管线 / 管点 / 管井
+      const findNode = (suffixWord) => {
+        let hit = null
+        const walk = (nodes) => {
+          (nodes || []).some((node) => {
+            if (node.nodetype !== 'group' && typeof node.name === 'string' && node.name.slice(-suffixWord.length) === suffixWord) { hit = node; return true }
+            if (node.children) walk(node.children)
+            return !!hit
+          })
+        }
+        walk(tree.treeData)
+        return hit
+      }
+      const line = findNode('管线')
+      const point = findNode('管点')
+      if (!line && !point) return
+      // 插件按最后一个「_」切出树 id，没有下划线会切成空串，所以始终带上 FeatureClassID 后缀
+      const suffix = (url) => { const s = String(url || ''); const i = s.lastIndexOf('_'); return i >= 0 ? s.slice(i) : '' }
+      popup.url.sourceurl = '/app/basicinfo/metaJsonByTreeId'
+      if (line) popup.url.line = line.id + (suffix(popup.url.line) || '_' + line.id)
+      if (point) {
+        popup.url.point = point.id + (suffix(popup.url.point) || '_' + point.id)
+        // 图层树里没有单独的管井图层时，管井页签复用管点表
+        const well = findNode('管井') || point
+        popup.url.well = well.id + (suffix(popup.url.well) || '_' + well.id)
+      }
+    },
+
+    /** 通过公开方法补齐一次性总线监听已消耗的情况，保留插件的标注实现。 */
+    syncLabelPopup (key, shown) {
+      const popup = this.$refs[key + 'Pop']
+      if (!popup) return
+      if (shown) {
+        if (!popup.isShow && typeof popup.showPop === 'function') popup.showPop()
+      } else {
+        if (typeof popup.closeLabel === 'function') popup.closeLabel()
+        popup.isShow = false
+      }
     },
 
     toggleToolByKey (key) {
@@ -1371,6 +1602,9 @@ export default {
       const viewer = window.viewer
       if (!Cesium || !viewer || !viewer.scene) throw new Error('map not ready')
       if (this._depthLabelHandler) this.stopDepthLabelPick()
+      // S3M 图层加载时 selectEnabled=false，pickPosition 不会产生选中集；
+      // 插件各分析弹窗 showPop 时都会打开它，这里同款（退出时关回去）
+      if (window.localDataManager) window.localDataManager.setLayersIfSelected(true)
       this._depthLabelHandler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas)
       this._depthLabelHandler.setInputAction((movement) => {
         this.handleDepthPick(movement.position)
@@ -1378,52 +1612,78 @@ export default {
     },
 
     stopDepthLabelPick () {
+      this._depthPickSequence = (this._depthPickSequence || 0) + 1
+      if (window.localDataManager) window.localDataManager.setLayersIfSelected(false)
       if (this._depthLabelHandler) {
         try { this._depthLabelHandler.destroy() } catch (error) { /* 已销毁则忽略 */ }
         this._depthLabelHandler = null
       }
     },
 
-    handleDepthPick (position) {
+    async handleDepthPick (position) {
       const viewer = window.viewer
-      let picked = null
-      try { picked = viewer.scene.pick(position) } catch (error) { return }
-      if (!picked) {
-        this.$screenToast.info('未拾取到要素，请点击管线')
-        return
-      }
-      const info = this.extractPickInfo(picked)
-      const read = (names) => {
-        for (let i = 0; i < names.length; i++) {
-          const v = info.props ? info.props[names[i]] : null
-          if (v !== undefined && v !== null && v !== '') return String(v)
-        }
-        return null
-      }
-      const qsms = read(['QSMS', 'qsms', '起点埋深'])
-      const zzms = read(['ZZMS', 'zzms', '终点埋深'])
-      if (qsms === null && zzms === null) {
-        this.$screenToast.info('该要素属性中没有埋深字段（QSMS / ZZMS），请确认点击的是管线')
-        return
-      }
-      if (info.endpoints) {
-        if (qsms !== null) this.addDepthLabelEntity(info.endpoints[0], '起点埋深：' + qsms)
-        if (zzms !== null) this.addDepthLabelEntity(info.endpoints[1], '终点埋深：' + zzms)
-        return
-      }
-      // 兜底：折线顶点不可读时，退化到拾取点各画一条
-      let picked3 = null
+      const requestId = this._depthPickSequence = (this._depthPickSequence || 0) + 1
+      const current = () => requestId === this._depthPickSequence && this.activeLabelTool === 'depthLabel' && !this._isBeingDestroyed
       try {
-        picked3 = viewer.scene.pickPosition
-          ? viewer.scene.pickPosition(position)
-          : viewer.camera.pickEllipsoid(position, viewer.scene.globe.ellipsoid)
-      } catch (error) { picked3 = null }
-      if (!picked3) {
-        this.$screenToast.info('未能读取管线坐标，埋深标注失败')
-        return
+        let picked3 = null
+        // 与插件管线标注同样的顺序：pickPosition 触发 SuperMap 的选择更新，再读选中图层 / 选中集；
+        // scene.pick 只在没有 S3M 选中集时用来读普通实体的 properties / 折线顶点
+        try { picked3 = viewer.scene.pickPosition(position) } catch (error) { /* 继续检查普通实体 */ }
+        const layers = viewer.scene.layers || viewer.scene._layers
+        const layer = layers && typeof layers.getSelectedLayer === 'function' && layers.getSelectedLayer()
+        const selection = layer && typeof layer.getSelection === 'function' && layer.getSelection()
+        let info = { props: null, endpoints: null }
+        if (!selection || !selection.length) {
+          let picked = null
+          try { picked = viewer.scene.pick(position) } catch (error) { /* 非实体对象 */ }
+          info = this.extractPickInfo(picked)
+        }
+        let depth = readDepth(info.props)
+        let row = null
+        // S3M 图层属性 + 中台 / JNI 服务属性行合并取值（queryPipeMarkRow），本场景图层没有内嵌属性
+        if (depth.start === null && depth.end === null && selection && selection.length) {
+          row = await this.queryPipeMarkRow(layer, Number(selection[0]))
+          if (!current()) return
+          depth = readDepth(row)
+        }
+        if (depth.start === null && depth.end === null && depth.single === null) {
+          if (!selection || !selection.length) {
+            this.$screenToast.info('未选中管线对象，请点击管线本体')
+            return
+          }
+          const keys = row ? Object.keys(row) : []
+          this.$screenToast.info('图层「' + (layer.name || '') + '」的属性里没有 QSMS / ZZMS 字段' +
+            (keys.length ? '（已有字段：' + keys.slice(0, 10).join(', ') + (keys.length > 10 ? '…' : '') + '）' : '（未取到属性）'))
+          return
+        }
+        // 管点只有单一埋深字段：在拾取点标一条「埋深：X」
+        if (depth.start === null && depth.end === null) {
+          if (!picked3) picked3 = viewer.camera.pickEllipsoid(position, viewer.scene.globe.ellipsoid)
+          if (!picked3) {
+            this.$screenToast.info('未能读取对象坐标，埋深标注失败')
+            return
+          }
+          this.addDepthLabelEntity(picked3, '埋深：' + depth.single + '米')
+          return
+        }
+        if (info.endpoints) {
+          if (depth.start !== null) this.addDepthLabelEntity(info.endpoints[0], '起点埋深：' + depth.start + '米')
+          if (depth.end !== null) this.addDepthLabelEntity(info.endpoints[1], '终点埋深：' + depth.end + '米')
+          return
+        }
+        if (!picked3) picked3 = viewer.camera.pickEllipsoid(position, viewer.scene.globe.ellipsoid)
+        if (!picked3) {
+          this.$screenToast.info('未能读取管线坐标，埋深标注失败')
+          return
+        }
+        // S3M 没有暴露折线顶点时合并为一条，避免两段文字在同一位置互相遮盖。
+        const text = []
+        if (depth.start !== null) text.push('起点埋深：' + depth.start + '米')
+        if (depth.end !== null) text.push('终点埋深：' + depth.end + '米')
+        this.addDepthLabelEntity(picked3, text.join('\n'))
+      } catch (error) {
+        if (current()) this.$screenToast.info('管线属性读取失败：' + ((error && error.message) || '请检查分析服务是否启动'))
       }
-      if (qsms !== null) this.addDepthLabelEntity(picked3, '起点埋深：' + qsms)
-      if (zzms !== null) this.addDepthLabelEntity(picked3, '终点埋深：' + zzms)
     },
 
     /**
@@ -1466,11 +1726,11 @@ export default {
       return { props, endpoints }
     },
 
-    /** 画一枚埋深文字标注（Cesium Entity，禁深度测试保证不被管线盖住） */
-    addDepthLabelEntity (cartesian, text) {
+    /** 画一枚地图文字标注（Cesium Entity，禁深度测试保证不被管线盖住），返回实体 */
+    addMapLabel (cartesian, text) {
       const Cesium = window.Cesium
       const viewer = window.viewer
-      const entity = viewer.entities.add({
+      return viewer.entities.add({
         position: cartesian,
         label: {
           text: text,
@@ -1488,7 +1748,186 @@ export default {
           disableDepthTestDistance: Number.POSITIVE_INFINITY
         }
       })
-      this._depthLabels.push(entity.id)
+    },
+
+    /** 画一枚埋深文字标注，实体 id 记入 _depthLabels 供「清除标注」清理 */
+    addDepthLabelEntity (cartesian, text) {
+      this._depthLabels.push(this.addMapLabel(cartesian, text).id)
+    },
+
+    /**
+     * 管线标注拾取接管。插件的拾取分两条路：S3M 图层自带属性时直接拼文字；
+     * 没有属性时兜底从**图层名**按「名称_树id_要素类id」切树 id 去中台查库表
+     * 连接。本场景图层名是「oldid_树id」，切出来的是 oldid，中台查不到，插件就
+     * 给 JNI 分析服务发了空请求体（500），标注永远出不来。
+     * 这里包一层弹窗的「确定」：插件原逻辑照常注册监听，随后把 LEFT_CLICK 换成
+     * 页面自己的拾取——按图层对象上的 treeid 查中台连接，再查属性行，按勾选
+     * 字段出标注（标注登记到 window.labelCus，插件「清扫」与本页「清除标注」都能清）。
+     */
+    wrapPipeMarkSureButton () {
+      const popup = this.$refs.pipeMarkPop
+      if (!popup || popup.__pipeMarkSureWrapped) return
+      popup.__pipeMarkSureWrapped = true
+      const original = popup.sureButton
+      popup.sureButton = () => {
+        original.call(popup)
+        this.$nextTick(() => this.replacePipeMarkPickHandler())
+      }
+    },
+
+    replacePipeMarkPickHandler () {
+      const Cesium = window.Cesium
+      const handler = window.screenSpaceEventHandler
+      if (!Cesium || !handler) return
+      handler.removeInputAction(Cesium.ScreenSpaceEventType.LEFT_CLICK)
+      handler.setInputAction(movement => this.handlePipeMarkPick(movement.position), Cesium.ScreenSpaceEventType.LEFT_CLICK)
+    },
+
+    async handlePipeMarkPick (position) {
+      const popup = this.$refs.pipeMarkPop
+      const scene = window.viewer && window.viewer.scene
+      if (!popup || !scene) return
+      const point = scene.pickPosition(position)
+      const layers = scene._layers
+      const layer = layers && typeof layers.getSelectedLayer === 'function' && layers.getSelectedLayer()
+      const selection = layer && typeof layer.getSelection === 'function' && layer.getSelection()
+      if (!layer || !selection || !selection.length) return
+      const keysByType = { 0: popup.selectedRowKeys, 1: popup.selectedRowKeysGuandian, 2: popup.selectedRowKeysGuanjing }
+      const keys = keysByType[String(layer.tiletype)] || popup.selectedRowKeys
+      if (!keys || !keys.length) {
+        this.$screenToast.info('请先勾选要标注的字段')
+        return
+      }
+      try {
+        const row = await this.queryPipeMarkRow(layer, Number(selection[0]))
+        const text = keys
+          .map((field) => field.name + '：' + pipeMarkFieldValue(row, field.value))
+          .join('\n')
+        if (!text) {
+          this.$screenToast.info('未读取到管线属性')
+          return
+        }
+        this.addPipeMarkOverlay(point, text)
+      } catch (error) {
+        this.$screenToast.info('管线属性读取失败：' + ((error && error.message) || '请检查分析服务是否启动'))
+      }
+    },
+
+    /**
+     * 管线标注浮框：与坐标标注同款（插件 CoordinateLabelPop 的「mylables pop2」
+     * 结构 + 内联样式），并带上它的 scoped 属性让插件样式（含主题色、× 图标）
+     * 直接生效；每帧把世界坐标投影到窗口坐标定位，相机拉远时隐藏。
+     * 登记到 window.labelCus，插件「清扫」与本页「清除标注」都走 windowClose。
+     */
+    addPipeMarkOverlay (cartesian, text) {
+      const Cesium = window.Cesium
+      const viewer = window.viewer
+      const scene = viewer.scene
+      const SCOPE = 'data-v-610a94a8'
+      const el = (className, cssText, parent) => {
+        const node = document.createElement('div')
+        if (className) node.className = className
+        node.setAttribute(SCOPE, '')
+        if (cssText) node.style.cssText = cssText
+        if (parent) parent.appendChild(node)
+        return node
+      }
+      const root = el('mylables pop2', '', viewer.cesiumWidget.container)
+      // 配色取自运行时插件坐标标注（主题橙 #f39451）
+      const theme = 'rgb(243, 148, 81)'
+      const box = el('', `border:3px solid ${theme};border-radius:10px;overflow:hidden;background:linear-gradient(rgba(28, 67, 91, 0.9) 50%, rgba(43, 51, 91, 0.72) 80%)`, root)
+      const close = el('pop-close', '', box)
+      const body = el('pop-body2', 'min-height:10px;text-align:left;padding-right:30px', box)
+      const span = document.createElement('span')
+      span.setAttribute(SCOPE, '')
+      span.textContent = text
+      body.appendChild(span)
+      el('', `background:${theme};width:3px;height:100px;margin-top:-15px`, root)
+      const dot = el('', `width:28px;height:28px;border-radius:14px;border:2px solid ${theme};background:rgba(243, 148, 81, 0.3);margin-left:-14px;padding-top:5px`, root)
+      el('', `width:14px;height:14px;border-radius:7px;background:${theme};margin-left:5px`, dot)
+
+      const scratch = new Cesium.Cartesian2()
+      const postRender = () => {
+        if (!root.style) return
+        Cesium.SceneTransforms.wgs84ToWindowCoordinates(scene, cartesian, scratch)
+        root.style.bottom = (scene.canvas.height - scratch.y - 14) + 'px'
+        root.style.left = scratch.x + 'px'
+        root.style.display = viewer.camera.positionCartographic.height > 20000 ? 'none' : 'block'
+      }
+      scene.postRender.addEventListener(postRender)
+      postRender()
+
+      const entry = { obj: { windowClose: () => {
+        root.remove()
+        scene.postRender.removeEventListener(postRender)
+        const list = window.labelCus
+        const index = Array.isArray(list) ? list.indexOf(entry) : -1
+        if (index >= 0) list.splice(index, 1)
+      } } }
+      if (!Array.isArray(window.labelCus)) window.labelCus = []
+      window.labelCus.push(entry)
+      close.addEventListener('click', () => entry.obj.windowClose())
+      return entry
+    },
+
+    /**
+     * 取一根管线/管点的属性行（键统一大写）。S3M 自带属性与后端查询合并：
+     * 本场景图层没有内嵌属性或字段不全，所以两边都查，后端结果优先；
+     * 都拿不到时返回已取到的部分（可能为空对象），由调用方判断字段。
+     */
+    async queryPipeMarkRow (layer, oid) {
+      let row = {}
+      try {
+        const attributes = await layer.getAttributesById([oid])
+        const values = attributes && (Array.isArray(attributes.values) ? attributes.values : (Array.isArray(attributes) ? attributes : null))
+        if (values && values.length) {
+          values.forEach((item) => { if (item && item.name !== undefined) row[String(item.name).toUpperCase()] = item.value })
+        }
+      } catch (error) { /* S3M 无属性，走后端查询 */ }
+      if (!layer.treeid) {
+        if (Object.keys(row).length) return row
+        throw new Error('当前图层缺少树 id，无法定位库表')
+      }
+      const meta = unwrapBody(await getAction('/app/basicinfo/metaJsonByTreeId', { id: layer.treeid, flag: false }))
+      if (!meta || Number(meta.code) !== 200 || !meta.result) {
+        if (Object.keys(row).length) return row
+        throw new Error('中台未找到该图层的库表信息')
+      }
+      const dataset = meta.result.Datasets && meta.result.Datasets[0]
+      const featureClass = dataset && dataset.FeatureClasses && dataset.FeatureClasses[0]
+      const conn = meta.result.DBConectionString || {}
+      if (!featureClass || !conn.Database) {
+        if (Object.keys(row).length) return row
+        throw new Error('中台返回的图层库表信息不完整')
+      }
+      const stripGuid = (value) => String(value || '').replace(/[{}]/g, '').toLowerCase()
+      const body = unwrapBody(await axios({
+        url: '/bussQuery/getPropValueByCondition',
+        method: 'post',
+        baseURL: window._CONFIG.VUE_DATA_JAVA_URL,
+        data: {
+          database: conn.Database,
+          datasetName: dataset.DatasetName,
+          datasourceID: stripGuid(meta.result.DatasourceID),
+          datasourceType: conn.DatasourceType,
+          featureClassID: stripGuid(featureClass.FeatureClassID),
+          oid,
+          port: conn.Port,
+          pwd: conn.Pwd,
+          server: conn.Server,
+          tableName: String(featureClass.TableName || '').replace(/_[^_]*$/, ''),
+          user: conn.User,
+          sqlString: 'OID=' + oid,
+          pipeType: String(layer.tiletype === undefined ? '0' : layer.tiletype)
+        }
+      }))
+      const rows = body && body.data && body.data.rows
+      if (!body || Number(body.code) !== 200 || !Array.isArray(rows) || !rows.length) {
+        if (Object.keys(row).length) return row
+        throw new Error('分析服务未返回该对象的属性')
+      }
+      Object.keys(rows[0]).forEach((key) => { row[key.toUpperCase()] = rows[0][key] })
+      return row
     },
 
     /** 清除全部自绘埋深标注，返回数量（供「清除标注」按钮 toast） */
@@ -1504,17 +1943,6 @@ export default {
       return count
     },
 
-    /**
-     * 清除插件画在地图上的 HTML 浮层标注（坐标标注等）：它们不在
-     * viewer.entities 里，是覆盖层 DOM。文案特征带**数值**（经度: 117.…），
-     * 坐标标注的表单只有字段名没有值（input 的值不进 textContent），所以
-     * 不会误伤表单。
-     * ★ 文本会沿祖先链上冒（#app 的 textContent 也含这段文字）——
-     *   取「最外层匹配」会把整个应用容器删掉（真机白屏）。正确做法：
-     *   取「最内层匹配」，再向上小步爬到浮层根；三重护栏确保不越界：
-     *   含 canvas 的（地图）、后代超 300 个的（应用容器）、类名带
-     *   analysis-screen 的（本页结构）一律不碰。
-     */
     /**
      * 按标题隐藏插件手动挂到 body 层的浮层（断面模式面板 / 管线统计
      * 对话框等）：插件浮层的根节点是 body 直接子级（或浅层挂载），
@@ -1535,27 +1963,7 @@ export default {
       return hidden
     },
     clearPluginLabelOverlays () {
-      const isMine = (el) => (('' + (el.className || ''))).indexOf('analysis-screen') > -1
-      const isBig = (el) => !el.querySelector || !!el.querySelector('canvas') || el.querySelectorAll('*').length > 300 || isMine(el)
-      const matches = []
-      document.querySelectorAll('div').forEach((el) => {
-        const text = el.textContent || ''
-        if (/经度\s*[:：]?\s*\d/.test(text) && /纬度\s*[:：]?\s*\d/.test(text) && !isBig(el)) matches.push(el)
-      })
-      // 最内层匹配（没有任何匹配后代）= 文字容器；从它向上爬小节点取浮层根
-      const innermost = matches.filter((el) => !matches.some((m) => m !== el && el.contains(m)))
-      let count = 0
-      innermost.forEach((node) => {
-        let root = node
-        for (let i = 0; i < 6; i++) {
-          const parent = root.parentNode
-          if (!parent || parent === document.body || parent === document.documentElement) break
-          if (isBig(parent) || isMine(parent)) break
-          root = parent
-        }
-        try { root.remove(); count++ } catch (error) { /* 忽略 */ }
-      })
-      return count
+      return clearPluginLabels(window)
     },
 
     /**
@@ -1897,10 +2305,8 @@ export default {
           land = { ...land, ...businessLand, dkmc: businessLand.dkmc || land.dkmc }
         }
         if (land.crj === null) throw new Error('该宗地未填写有效出让金，请在经营性用地业务信息中补录')
-        // 沿用旧公式：出让金（亿元）×10000，按 35%～65% 输出万元。
-        const ptf = land.crj * 10000
-        const fmt = value => Math.round(value).toLocaleString('zh-CN')
-        this.estimateResult = { ...land, low: fmt(ptf * 0.35), high: fmt(ptf * 0.65) }
+        // 沿用旧版 ptgsManager.js 的区间公式，不把结果取整到整万元。
+        this.estimateResult = { ...land, ...estimateRange(land.crj) }
       } catch (error) {
         if (requestId !== this._estimatePickSequence) return
         this.estimateMessage = (error && error.message) || '配套估算失败，请检查地块及业务服务后重试'
@@ -2229,6 +2635,129 @@ export default {
     /deep/ .distance-control.property-panel-color .ant-table-body {
       max-height: var(--coverage-table-height) !important;
     }
+
+    /* ---- 爆管 / 开挖分析：工具条 + 结果表 ----
+     * 两家弹窗同构，分别把规则挂在 .burst-pop / .excatate-pop 下，节点搬出
+     * 弹窗后失效，这里按原值复刻（stargis-function.css：.burst-pop
+     * .burst-control … / .excatate-pop .excatate-control …）。
+     * 布局用两行 grid：第一行 = 指标（靠左）+ 导出（靠右）同一条 34px
+     * 工具条，第二行 = 结果表吃掉剩余全部高度。两个节点仍是插件原节点，
+     * 只靠 grid-area 排位，不再搬 DOM。 */
+    /deep/ .analysis-screen__burst-result-group,
+    /deep/ .analysis-screen__excavation-result-group {
+      display: grid;
+      grid-template-rows: 34px minmax(0, 1fr);
+      grid-template-columns: minmax(0, 1fr) auto;
+      width: 100%;
+      height: 100%;
+      min-width: 0;
+      overflow: hidden;
+
+      > .burst-control,
+      > .excatate-control {
+        padding: 6px;
+        background: rgba(0, 0, 0, 0.2);
+        .textColor { color: #fff; }
+        .result-btn { line-height: 22px; margin-left: -5px; }
+        .resultbtn-this { margin-top: -5px; line-height: 28px; border: none; margin-left: -5px; }
+        .imgresbtn { margin-top: -5px; }
+      }
+
+      // 导出：去「分析结果」标题与空栅格，贴工具条右端（同管线统计口径）
+      > .resultPanel {
+        grid-row: 1;
+        grid-column: 2;
+        display: flex;
+        justify-content: flex-end;
+        align-items: center;
+        gap: 12px;
+        height: 34px;
+        margin: 0;
+        padding: 0 10px 0 0;
+        background: transparent;
+
+        > .ant-col {
+          flex: 0 0 auto !important;
+          width: auto !important;
+          max-width: none !important;
+          float: none;
+        }
+        > .ant-col-9 { display: none; }
+        .export-btn { width: auto; padding: 0 14px; white-space: nowrap; }
+      }
+
+      // 指标（阀门计数 / 开挖面积与土方量）：插件为窄面板写了负边距、
+      // 行内高和一列空栅格；工具条里各条指标横向排开、整体靠左
+      > .burst-control:not(.resultPanel):not(.property-panel-color),
+      > .excatate-control:not(.resultPanel):not(.property-panel-color) {
+        grid-row: 1;
+        grid-column: 1;
+        display: flex;
+        align-items: center;
+        gap: 28px;
+        min-width: 0;
+        height: 34px;
+        padding: 0 10px;
+        background: transparent;
+
+        .row-div {
+          display: flex;
+          align-items: center;
+          width: auto !important;
+          height: 34px !important;
+          margin: 0 !important;
+          white-space: nowrap;
+        }
+        // antd 栅格列带 flex-basis / max-width / float，只改 width 压不住，
+        // 要整列改成按内容自适应
+        .row-div > .ant-col {
+          flex: 0 0 auto !important;
+          width: auto !important;
+          max-width: none !important;
+          float: none;
+        }
+        .row-div > .ant-col:empty { display: none; }
+        .option-btn {
+          margin: 0 !important;
+          line-height: 34px !important;
+          border: none;
+          cursor: default;
+        }
+      }
+
+      // 结果表：吃掉剩余高度；插件内联 450px 固定高，滚动交给 .ant-table-body
+      // （跨两列用 longhand 写：Less 会把 "1 / -1" 当除法算成 -1）
+      > .property-panel-color {
+        grid-row: 2;
+        grid-column-start: 1;
+        grid-column-end: -1;
+        height: auto !important;
+        min-height: 0;
+        padding: 0 6px 6px;
+        overflow: hidden;
+
+        table { width: 100% !important; }
+        .ant-table-body { max-height: var(--coverage-table-height) !important; }
+        .ant-table-thead > tr > th,
+        .ant-table-tbody > tr > td { white-space: nowrap; }
+      }
+    }
+
+    // 关阀表三列均分；第 4 列「中心点 X_Y」是插件定位用的 colSpan=0 隐藏辅助列
+    /deep/ .analysis-screen__burst-result-group > .property-panel-color {
+      colgroup col:nth-child(-n+3) { width: 33.33% !important; min-width: 0 !important; }
+      colgroup col:nth-child(n+4),
+      .ant-table-thead > tr > th:nth-child(n+4),
+      .ant-table-tbody > tr > td:nth-child(n+4) { display: none; }
+    }
+
+    // 开挖结果表四列均分；第 5/6 列「中心点 X_Y / 图层名称」是隐藏辅助列
+    /deep/ .analysis-screen__excavation-result-group > .property-panel-color {
+      colgroup col:nth-child(-n+4) { width: 25% !important; min-width: 0 !important; }
+      colgroup col:nth-child(n+5),
+      .ant-table-thead > tr > th:nth-child(n+5),
+      .ant-table-tbody > tr > td:nth-child(n+5) { display: none; }
+    }
   }
 
   &__coverage-empty {
@@ -2266,6 +2795,12 @@ export default {
 
     // 出图浮层挂在引擎子树里；断面绘制期间隐藏旧操作窗和模式清单，保留结果图。
     &.is-front /deep/ .list-section {
+      display: none !important;
+    }
+
+    // 引擎自带的老工具栏按钮壳（.measure-line-btn：「断面分析」+ 图标），
+    // 在右面板里与画布层标题重复，断面模式下同样隐藏；出图浮层不在它内部。
+    &.is-front /deep/ .measure-line-btn {
       display: none !important;
     }
 

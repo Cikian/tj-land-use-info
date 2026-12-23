@@ -6,13 +6,13 @@ const path = require('path')
 const compiler = require('vue-template-compiler')
 const root = path.resolve(__dirname, '../src/views/screen/analysis')
 const helperSource = fs.readFileSync(path.join(root, 'estimate.js'), 'utf8').replace(/export function /g, 'function ')
-const { estimateLandCode, readEstimateLand } = new Function(helperSource + '\nreturn { estimateLandCode, readEstimateLand }')()
+const { estimateLandCode, readEstimateLand, estimateRange } = new Function(helperSource + '\nreturn { estimateLandCode, readEstimateLand, estimateRange }')()
 const component = compiler.parseComponent(fs.readFileSync(path.join(root, 'index.vue'), 'utf8'))
 const source = component.script.content.replace(/^import[\s\S]*?from ['"][^'"]+['"]\r?$/gm, '').replace('export default', 'return')
 let query = async () => { throw new Error('不应请求业务接口') }
 const options = new Function('AnalysisToolPanel', 'ScreenResizeBar', 'ScreenSideRail', 'ScreenBottomDock',
-  'queryLandAdminPage', 'estimateLandCode', 'readEstimateLand', source)(
-  {}, {}, {}, {}, params => query(params), estimateLandCode, readEstimateLand)
+  'queryLandAdminPage', 'estimateLandCode', 'readEstimateLand', 'estimateRange', source)(
+  {}, {}, {}, {}, params => query(params), estimateLandCode, readEstimateLand, estimateRange)
 const messages = []
 const makeVm = () => Object.assign({
   _estimatePickSequence: 0,
@@ -54,6 +54,11 @@ async function run () {
     }
     assert.strictEqual(readEstimateLand({ 出让金缴纳比例: 50 }).crj, null)
   })
+  await test('沿用旧版配套估算公式并保留两位小数', () => {
+    assert.deepStrictEqual(estimateRange(2), { low: 7000, high: 13000 })
+    assert.deepStrictEqual(estimateRange(0.0001), { low: 0.35, high: 0.65 })
+    assert.deepStrictEqual(estimateRange(0.00013), { low: 0.46, high: 0.85 })
+  })
   await test('3D Tiles 优先读取要素本身的地块属性', () => {
     const feature = {
       primitive: {},
@@ -68,8 +73,8 @@ async function run () {
     props = { crzdbh: '地块1号', dkmc: '地块一', crj: 2 }
     const vm = makeVm()
     await vm.handleEstimatePick(position)
-    assert.strictEqual(vm.estimateResult.low, '7,000')
-    assert.strictEqual(vm.estimateResult.high, '13,000')
+    assert.strictEqual(vm.estimateResult.low, 7000)
+    assert.strictEqual(vm.estimateResult.high, 13000)
     assert.strictEqual(vm.estimateLoading, false)
   })
   await test('可见 MVT 拾取并跳过隐藏图层、非地块要素', async () => {
@@ -91,7 +96,7 @@ async function run () {
     const vm = makeVm()
     await vm.handleEstimatePick(position)
     assert.strictEqual(vm.estimateResult.crzdbh, '地块1号')
-    assert.strictEqual(vm.estimateResult.low, '7,000')
+    assert.strictEqual(vm.estimateResult.low, 7000)
   })
   await test('切片无出让金，回查业务表 crj 并拒绝模糊查询首条误匹配', async () => {
     props = { crzdbh: '津西(挂)2025-01', dkmc: '切片名称' }
@@ -111,7 +116,7 @@ async function run () {
     const vm = makeVm()
     await vm.handleEstimatePick(position)
     assert.strictEqual(vm.estimateResult.dkmc, '业务名称')
-    assert.strictEqual(vm.estimateResult.low, '7,000')
+    assert.strictEqual(vm.estimateResult.low, 7000)
   })
   await test('切片金额为零也回查业务表', async () => {
     props.crj = 0
@@ -151,7 +156,7 @@ async function run () {
     pending.resolve({ success: true, result: { records: [{ crzdbh: '津西（挂）2025-01号', crj: 2 }] } })
     await first
     assert.strictEqual(vm.estimateResult.crzdbh, '地块2号')
-    assert.strictEqual(vm.estimateResult.low, '14,000')
+    assert.strictEqual(vm.estimateResult.low, 14000)
   })
   await test('退出工具使在途业务请求失效并销毁拾取句柄', async () => {
     props = { crzdbh: '地块1号' }

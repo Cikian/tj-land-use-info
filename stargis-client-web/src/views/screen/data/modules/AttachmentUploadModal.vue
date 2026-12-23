@@ -33,7 +33,8 @@
       ok  至少有一个文件保存成功后抛出，父组件据此刷新列表
   -->
   <screen-modal
-    :visible.sync="visible"
+    :visible="visible"
+    @update:visible="handleVisibilityChange"
     title="上传附件"
     :width="920"
     :show-footer="false"
@@ -48,6 +49,7 @@
             <screen-select
               v-model="form.bizType"
               :options="bizTypeOptions"
+              :disabled="busy"
               :invalid="!!errors.bizType"
               placeholder="请选择"
               aria-label="归属类型"
@@ -59,6 +61,7 @@
             <screen-select
               v-model="processLandId"
               :options="landOptions"
+              :disabled="busy"
               :searchable="true"
               :filter-local="false"
               placeholder="输入宗地编号或地块名称"
@@ -73,7 +76,7 @@
             <screen-select
               v-model="processFacilityId"
               :options="facilityOptions"
-              :disabled="!processLandId && !processFacilityId"
+              :disabled="busy || (!processLandId && !processFacilityId)"
               :searchable="true"
               placeholder="请选择配套项目"
               :empty-text="facilityEmptyText"
@@ -87,7 +90,7 @@
               v-model="form.bizId"
               :options="objectOptions"
               :invalid="!!errors.bizId"
-              :disabled="!form.bizType || (form.bizType === 'process' && !processFacilityId)"
+              :disabled="busy || !form.bizType || (form.bizType === 'process' && !processFacilityId)"
               :searchable="true"
               :filter-local="form.bizType === 'process'"
               :placeholder="objectPlaceholder"
@@ -122,7 +125,7 @@
         <p v-if="processAllUnregistered" class="attachment-upload__notice">
           <screen-icon name="alert-triangle" :size="14" class="attachment-upload__notice-icon" />
           <span>该配套还没录入环节进度 —— 可先传到「配套项目」下（材料类型相同），或先录入进度</span>
-          <button type="button" class="attachment-upload__inline-action" @click="switchToFacilityUpload">
+          <button type="button" class="attachment-upload__inline-action" :disabled="busy" @click="switchToFacilityUpload">
             改传到该配套项目
           </button>
         </p>
@@ -289,6 +292,10 @@
       </section>
 
       <!-- ============ 结果反馈 ============ -->
+      <p v-if="closeBlocked && busy" class="attachment-upload__alert" role="status">
+        文件上传或登记中，请完成后关闭
+      </p>
+
       <p v-if="errorMessage" class="attachment-upload__alert is-error" role="alert">
         <screen-icon name="alert-triangle" :size="14" />
         {{ errorMessage }}
@@ -511,6 +518,10 @@ export default {
       percent: 0,
       /** 是否有一批正在跑 */
       batchRunning: false,
+      // 字节上传结束后，解压及元数据登记仍可能在途，归属应保持到全部登记完成。
+      savingCount: 0,
+      closeBlocked: false,
+      uploadTarget: null,
       /** 校验未通过的文件（ScreenUpload 内部也有清单，这里汇总到弹窗级别） */
       rejected: [],
       /** 展开的材料类型 key 集合（收起的在里面） */
@@ -551,7 +562,7 @@ export default {
     },
     /** 是否正在上传（两个 ScreenUpload 任一个在传都算） */
     busy () {
-      return !!this.uploadingType
+      return !!this.uploadingType || this.savingCount > 0
     },
     /**
      * 树上要显示的材料类型：**以材料清单为准，而不是只看已有附件**。
@@ -648,6 +659,7 @@ export default {
     /* ---------------- 对外入口 ---------------- */
 
     open (preset) {
+      if (this.busy) return
       const record = preset || {}
       this.form = Object.assign(emptyForm(), {
         bizType: record.bizType || 'facility',
@@ -660,6 +672,7 @@ export default {
       this.recentIds = {}
       this.doneCount = 0
       this.errorMessage = ''
+      this.closeBlocked = false
       this.collapsed = []
       this.focusFileType = record.fileType ? String(record.fileType) : ''
       this.focusApplied = false
@@ -667,6 +680,7 @@ export default {
       this.unzipArchive = false
       this.uploadingType = ''
       this.pendingType = ''
+      this.uploadTarget = null
       this.percent = 0
       this.batchRunning = false
       this.rejected = []
@@ -700,10 +714,20 @@ export default {
     },
 
     handleClose () {
+      if (this.busy) {
+        // 关闭提示随忙碌状态消失，避免登记成功后仍显示旧提示或覆盖真正的上传错误。
+        this.closeBlocked = true
+        return
+      }
+      this.invalidateRequests()
       this.visible = false
       if (this.doneCount > 0) {
         this.$emit('ok')
       }
+    },
+
+    handleVisibilityChange (visible) {
+      if (!visible) this.handleClose()
     },
 
     /* ---------------- 材料类型清单 ---------------- */
@@ -714,8 +738,10 @@ export default {
      */
     loadTypes () {
       const bizType = this.form.bizType || 'facility'
+      const seq = this.beginRequest('types')
       this.typeOptions = fallbackTypesOf(bizType)
-      queryAllowedAttachmentTypes(bizType).then((res) => {
+      return queryAllowedAttachmentTypes(bizType).then((res) => {
+        if (!this.isLatest('types', seq) || bizType !== this.form.bizType) return
         if (res && res.success && res.result && res.result.length) {
           // 后端给的是 {value,text}，统一成 {value,label} 供树渲染
           this.typeOptions = dictToOptions(res.result)
@@ -815,8 +841,9 @@ export default {
 
     /** 把四路候选的序号一起推进一格：在飞的那批响应全部过期（打开弹窗 / 换归属类型时用） */
     invalidateRequests () {
-      const keys = ['land', 'facility', 'process', 'object']
+      const keys = ['land', 'facility', 'process', 'object', 'types', 'tree']
       keys.forEach(key => this.beginRequest(key))
+      this.treeLoading = false
     },
 
     /**
@@ -1074,29 +1101,33 @@ export default {
      *   也会被视觉上打断。静默刷新只替换数据，结构原地更新。
      */
     loadTree (silent) {
+      const seq = this.beginRequest('tree')
       if (!this.form.bizId) {
+        this.treeLoading = false
         return
       }
       if (!silent) {
         this.treeLoading = true
       }
       const bizId = this.form.bizId
-      return queryAttachmentTree(this.form.bizType, bizId).then((res) => {
+      const bizType = this.form.bizType
+      const current = () => this.isLatest('tree', seq) && bizId === this.form.bizId && bizType === this.form.bizType
+      return queryAttachmentTree(bizType, bizId).then((res) => {
         // 请求期间用户可能已经换了归属对象：丢弃过期响应，避免把别的对象的树填进来
-        if (bizId !== this.form.bizId) {
+        if (!current()) {
           return
         }
         this.tree = (res && res.success && res.result) ? res.result : { groups: [] }
         this.treeReady = true
         this.applyFocusType()
       }).catch(() => {
-        if (bizId === this.form.bizId) {
+        if (current()) {
           this.tree = { groups: [] }
           this.treeReady = true
           this.applyFocusType()
         }
       }).finally(() => {
-        if (!silent) {
+        if (current()) {
           this.treeLoading = false
         }
       })
@@ -1151,6 +1182,7 @@ export default {
       if (this.busy) return
       // 打开系统选择器不等于开始上传：先只记 pending，实际选中并起传后才置 uploadingType。
       this.pendingType = group.fileType
+      this.uploadTarget = { bizType: this.form.bizType, bizId: this.form.bizId, bizKey: this.pickedName || null }
       this.rejected = []
       this.errorMessage = ''
       const uploader = mode === 'folder' ? this.$refs.folderUploader : this.$refs.fileUploader
@@ -1263,27 +1295,30 @@ export default {
         this.errorMessage = `${file.name}：文件已上传到服务器，但没有确定材料类型，未能登记到目录，请重新在该类型下选择文件`
         return
       }
-      if (this.unzipArchive && isArchiveFile(file.name)) {
-        this.extractAndRegister(file, typeCode, storePath)
-        return
-      }
-      this.saveMeta(file, typeCode, storePath).then((record) => {
-        if (!record) {
-          return
-        }
-        // 只有字节落盘且元数据登记成功才计入成功数，不能把“盘上有文件”当成上传闭环完成。
-        this.doneCount += 1
-        // ★ 用**服务端返回的那条记录**（带 id、带它算出的字节数）记「刚上传」，
-        //   而不是用本地 file 对象拼一条：
-        //   本地 file.size 与服务端存的字节可能差一点点，两份记录并列显示时
-        //   就会出现「同一个文件两个大小」。同一份数据只留一个来源。
-        this.upsertRecent(typeCode, record)
-        // 每成功一份就通知父组件刷新：批量中途关掉弹窗，已传上去的也该出现在列表里
-        this.$emit('ok')
-        // ★ 静默刷新（不摆 loading、不清空列表），否则每传一份就整棵树重建一次 —— 界面闪烁
-        this.loadTree(true)
-      }).catch((e) => {
+      const target = Object.assign({}, this.uploadTarget || { bizType: this.form.bizType, bizId: this.form.bizId, bizKey: this.pickedName || null })
+      this.savingCount += 1
+      const pending = this.unzipArchive && isArchiveFile(file.name)
+        ? this.extractAndRegister(file, typeCode, storePath, target)
+        : this.saveMeta(file, typeCode, storePath, target).then((record) => {
+          if (!record) {
+            return
+          }
+          // 只有字节落盘且元数据登记成功才计入成功数，不能把“盘上有文件”当成上传闭环完成。
+          this.doneCount += 1
+          // ★ 用**服务端返回的那条记录**（带 id、带它算出的字节数）记「刚上传」，
+          //   而不是用本地 file 对象拼一条：
+          //   本地 file.size 与服务端存的字节可能差一点点，两份记录并列显示时
+          //   就会出现「同一个文件两个大小」。同一份数据只留一个来源。
+          this.upsertRecent(typeCode, record)
+          // 每成功一份就通知父组件刷新，列表及时显示已完成登记的附件
+          this.$emit('ok')
+          // ★ 静默刷新（不摆 loading、不清空列表），否则每传一份就整棵树重建一次 —— 界面闪烁
+          this.loadTree(true)
+        })
+      return pending.catch((e) => {
         this.errorMessage = `${file.name}：${(e && e.message) || '附件登记失败'}`
+      }).finally(() => {
+        this.savingCount -= 1
       })
     },
 
@@ -1301,14 +1336,14 @@ export default {
      * @param {string} typeCode 目标材料类型
      * @param {string} storePath 压缩包的相对存储路径
      */
-    extractAndRegister (file, typeCode, storePath) {
+    extractAndRegister (file, typeCode, storePath, target) {
       return extractArchive(storePath, file.name).then((res) => {
         const payload = (res && res.success && res.result) || {}
         const items = payload.files || []
         if (!items.length) {
           throw new Error((res && res.message) || '压缩包内没有可解压的文件')
         }
-        return this.saveExtractedFiles(items, typeCode).then((stat) => {
+        return this.saveExtractedFiles(items, typeCode, target).then((stat) => {
           const parts = []
           if (stat.failed) {
             parts.push(`${stat.failed} 个文件登记失败`)
@@ -1327,7 +1362,7 @@ export default {
       }).catch((e) => {
         const reason = (e && e.message) || '解压失败'
         this.errorMessage = `「${file.name}」未解压（${reason}），已按普通文件保存`
-        return this.saveMeta(file, typeCode, storePath).then((record) => {
+        return this.saveMeta(file, typeCode, storePath, target).then((record) => {
           if (!record) {
             return
           }
@@ -1345,11 +1380,11 @@ export default {
      *
      * @returns {Promise<{ok:number, failed:number}>}
      */
-    saveExtractedFiles (items, typeCode) {
+    saveExtractedFiles (items, typeCode, target) {
       const stat = { ok: 0, failed: 0 }
       let chain = Promise.resolve()
       items.forEach((item) => {
-        chain = chain.then(() => this.saveMetaOf(item, typeCode).then((record) => {
+        chain = chain.then(() => this.saveMetaOf(item, typeCode, target).then((record) => {
           if (record) {
             stat.ok += 1
             this.doneCount += 1
@@ -1368,14 +1403,14 @@ export default {
      * 第二步：落库（材料类型由「点哪个类型」决定）。
      * @returns {Promise<object>} 落库后的附件记录（saveAttachment 的 result）
      */
-    saveMeta (file, typeCode, storePath) {
+    saveMeta (file, typeCode, storePath, target) {
       return this.saveMetaOf({
         fileName: file.name,
         fileSize: file.size,
         fileExt: resolveExt(file.name),
         contentType: file.type || null,
         storePath
-      }, typeCode)
+      }, typeCode, target)
     },
 
     /**
@@ -1383,12 +1418,13 @@ export default {
      * ★ 解压出来的文件没有 File 对象：文件名/大小/扩展名都来自后端解压结果，
      *   这里只做字段搬运，不重新猜测。
      */
-    saveMetaOf (item, typeCode) {
+    saveMetaOf (item, typeCode, target) {
+      const owner = target || { bizType: this.form.bizType, bizId: this.form.bizId, bizKey: this.pickedName || null }
       const data = {
-        bizType: this.form.bizType,
-        bizId: this.form.bizId,
+        bizType: owner.bizType,
+        bizId: owner.bizId,
         // bizKey 存可读名称（列表与检索直接展示它，避免每次联表）
-        bizKey: this.pickedName || null,
+        bizKey: owner.bizKey,
         fileType: typeCode,
         fileName: item.fileName,
         fileExt: item.fileExt || resolveExt(item.fileName),

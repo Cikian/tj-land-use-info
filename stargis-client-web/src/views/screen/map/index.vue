@@ -55,6 +55,8 @@
     <div class="map-screen__left" :style="leftWrapStyle">
       <map-tool-panel
         :active-tool="activeTool"
+        :height-on="heightOn"
+        :underground-on="undergroundOn"
         @toggle-tool="toggleToolByKey"
         @toggle-hd="handleHdExport"
       />
@@ -73,19 +75,20 @@
     </div>
 
     <!--
-      右面板多模式：地名定位 / 道路定位（插件弹窗）/ 空间查询（插件弹窗）/
-      属性查询（插件弹窗）/ 综合查询（插件弹窗）/ 综合统计（插件弹窗）/
-      拾取查询。其余状态（含默认空态）都是拾取查询面板——未拾取时只显示
-      「请在地图上拾取要素」空态，**不再展示演示数据**（P2-02）。
+      右面板只在对应功能激活时挂载：地名定位 / 道路定位（插件弹窗）/
+      空间查询 / 属性查询 / 综合查询 / 综合统计 / 拾取查询，以及注册表中的
+      弹窗型插件。默认无右面板，量测等地图工具也不显示右面板。
+      拾取面板仅属于拾取工具，未拾取时只显示空态，不展示演示数据（P2-02）。
       v-if / v-else-if 让面板互斥挂载：切换时地名面板的
       beforeDestroy 会自动清掉它画的图形和气泡标签。
 
       ⚠ 分支顺序与插件宿主类名一律保持原样，只整体多包了这一层定位根
         （折叠时整块滑出屏幕）；hidden 的插件引擎留在包装外。
     -->
-    <div class="map-screen__right" :style="rightWrapStyle">
+    <div v-if="hasRightPanel" class="map-screen__right" :style="rightWrapStyle">
       <template v-if="activeTool === 'place'">
-        <map-place-panel />
+        <!-- 选中要素的属性经 select 事件上抛，放进底部属性表展示（见 placeRows） -->
+        <map-place-panel @select="placeRows = $event" />
       </template>
       <template v-else-if="activeTool === 'road' && roadConfig">
         <!-- 面板标题（画布坐标层，与其它右面板同位） -->
@@ -100,28 +103,28 @@
         <img class="map-screen__spatial-title-deco" :src="hf.panelTitleRight" alt="" aria-hidden="true" />
         <h2 class="map-screen__spatial-title">空间查询</h2>
         <div class="map-screen__spatial-host stage-hit">
-          <query-spatial-pop :config-min="spatialConfig" />
+          <query-spatial-pop v-query-adapter :config-min="spatialConfig" />
         </div>
       </template>
       <template v-else-if="activeTool === 'attr' && attrConfig">
         <img class="map-screen__attrpanel-title-deco" :src="hf.panelTitleRight" alt="" aria-hidden="true" />
         <h2 class="map-screen__attrpanel-title">属性查询</h2>
         <div class="map-screen__attr-host stage-hit">
-          <query-attribute-pop :config-min="attrConfig" />
+          <query-attribute-pop v-query-adapter :config-min="attrConfig" />
         </div>
       </template>
       <template v-else-if="activeTool === 'comp' && compConfig">
         <img class="map-screen__comp-title-deco" :src="hf.panelTitleRight" alt="" aria-hidden="true" />
         <h2 class="map-screen__comp-title">综合查询</h2>
         <div class="map-screen__comp-host stage-hit">
-          <query-comprehensive-pop :config-min="compConfig" />
+          <query-comprehensive-pop v-query-adapter :config-min="compConfig" />
         </div>
       </template>
       <template v-else-if="activeTool === 'stat' && statConfig">
         <img class="map-screen__stat-title-deco" :src="hf.panelTitleRight" alt="" aria-hidden="true" />
         <h2 class="map-screen__stat-title">综合统计</h2>
         <div class="map-screen__stat-host stage-hit">
-          <query-statistic-pop :config-min="statConfig" />
+          <query-statistic-pop v-query-adapter :config-min="statConfig" />
         </div>
       </template>
       <!-- 其余插件弹窗工具（书签/动画导航/图层管理/高程/地下/地形透明）：
@@ -133,14 +136,14 @@
           <component :is="activePopTool.popTag" ref="activePopRef" v-mvt-layer-tree :config-min="activePopTool.config" />
         </div>
       </template>
-      <map-pick-panel v-else :result="pickRows" :layer-name="pickLayer" />
+      <map-pick-panel v-else-if="activeTool === 'pick'" :result="pickRows" :layer-name="pickLayer" />
 
       <!--
         右面板宽度拖动条：贴面板内侧竖边。
         右面板贴的是画布右边缘、内容往左长，所以往**左**拖才是变宽 → reverse。
       -->
       <screen-resize-bar
-        v-show="!layout.right.collapsed"
+        v-show="!layout.right.collapsed && hasRightPanel"
         class="map-screen__right-resizer stage-hit"
         orientation="vertical"
         reverse
@@ -258,6 +261,7 @@
 
     <screen-side-rail
       side="right"
+      v-show="hasRightPanel"
       :collapsed="layout.right.collapsed"
       collapse-text="收起右侧面板"
       expand-text="展开右侧面板"
@@ -278,14 +282,21 @@
       :right-inset="bottomInsets.right"
       @update:height="layout.setSize('bottom', $event)"
       @update:collapsed="layout.setCollapsed('bottom', $event)"
-    />
+    >
+      <!-- 地名定位选中的要素属性（没有选中项时不提供插槽，保留属性表自己的空态） -->
+      <template v-if="placeRows.length">
+        <map-attr-table :rows="placeRows" />
+      </template>
+    </screen-bottom-dock>
   </div>
 </template>
 
 <script>
 import MapToolPanel from './MapToolPanel.vue'
+import queryAdapter from './queryAdapter'
 import MapPickPanel from './MapPickPanel.vue'
 import MapPlacePanel from './MapPlacePanel.vue'
+import MapAttrTable from './MapAttrTable.vue'
 import { queryLandAdminPage } from '@/api/land/landAdmin'
 import { queryFacilityAdminPage } from '@/api/land/facilityAdmin'
 // 拾取唯一键的字段名唯一来源（地块 crzdbh / 配套项目名称列）——勿在别处手抄拼写
@@ -357,6 +368,7 @@ const FACILITY_FIELD_LABELS = {
   dkmc: '地块名称',
   ptsslb: '配套设施类别',
   xzqh: '行政区划',
+  gnq: '功能区',
   xmfl: '项目分类',
   jsxx: '建设性质',
   dldj: '道路等级',
@@ -427,6 +439,34 @@ const normKey = k => String(k).toLowerCase().replace(/_/g, '')
 const BUSINESS_EXCLUDED_NORM = new Set(BUSINESS_EXCLUDED_KEYS.map(normKey))
 
 /**
+ * 拾取时 identify 的容差（屏幕像素）。小符号（地名点等）点在圆点上仍可能偏离真实坐标几个像素，
+ * 插件自带的 1~2 像素容差查不到，见 installIdentifyToleranceHook。
+ */
+const PICK_TOLERANCE_PX = 12
+/** 插件的要素查询地址：/identify（ArcGIS / FeatureServer）与 /tasks/test/identify（数据源查询） */
+const IDENTIFY_URL = /\/identify(?:[?#]|$)/i
+/** 插件取图层元数据的地址（identify 前逐个勾选图层调用），用来把要素类对到图层名 */
+const IDENTIFY_META_URL = /\/metaJsonByTreeId(?:[?#]|$)/i
+/** 数据集 / 要素类 → 图层树里的图层名 */
+const identifyLayerNames = {}
+let identifyHookInstalled = false
+let identifyHookOwner = null
+
+/** 图层树里按节点 id 取图层名；图层树不可达时返回空串 */
+function layerTreeName (id) {
+  if (id === undefined) return ''
+  try {
+    let el = document.querySelector('.layertree-pop')
+    while (el && !el.__vue__) el = el.parentElement
+    const walk = nodes => (nodes || []).reduce(
+      (found, node) => found || (String(node.id) === decodeURIComponent(id) && node.name) || walk(node.children), '')
+    return walk(el && el.__vue__ && el.__vue__.treeData)
+  } catch (error) {
+    return ''
+  }
+}
+
+/**
  * 插件开关/弹窗类工具注册表（卡片 key → stargis-function 组件）。
  * 名称对应关系来自 package.html 的插件清单与 HomeHeader 兜底配置：
  *   直线量测=MeasureLine、水平量测=MeasureSpace（3D 空间测量，无独立
@@ -464,11 +504,12 @@ function toKebab (name) {
 
 export default {
   name: 'MapScreen',
-  directives: { mvtLayerTree },
+  directives: { mvtLayerTree, queryAdapter },
   components: {
     MapToolPanel,
     MapPickPanel,
     MapPlacePanel,
+    MapAttrTable,
     ScreenResizeBar,
     ScreenSideRail,
     ScreenBottomDock
@@ -484,9 +525,8 @@ export default {
        */
       layout: usePanelLayout('map'),
       /**
-       * 当前激活的左侧工具：'' 无 / 'pick' 拾取查询 / 'place' 地名定位 /
-       * 'road' 道路定位。右面板跟随它切换；无激活工具时右面板回落成
-       * 拾取查询的**空态**（面板本身不再有演示数据，见 MapPickPanel）。
+       * 当前激活的左侧工具。右面板仅由具备右侧内容的活动工具触发，
+       * 无活动工具以及量测等地图工具都保持隐藏。
        */
       activeTool: '',
       /** 「拾取查询」是否处于拾取模式（= 插件引擎 checked） */
@@ -510,6 +550,8 @@ export default {
       roadConfig: null,
       /** 道路定位弹窗开关状态（= 道路引擎 checked，随总线事件同步） */
       roadActive: false,
+      /** 地名定位选中要素的属性行（[{name,value}]），展示在底部属性表 */
+      placeRows: [],
       /**
        * 空间查询插件配置（sysConfig.QueryStatistics → QuerySpatial 项）。
        * 依赖同道路定位：弹窗 created 直读 configMin，没配置不挂载。
@@ -539,10 +581,14 @@ export default {
       /** 综合统计弹窗开关状态（= 综合统计引擎 checked，随总线事件同步） */
       statActive: false,
       /** 开启高程的开关状态（驱动数据源图层 setDemAvailable） */
-      heightOn: false
+      heightOn: !!(window.viewer && window.viewer.__mapHeightOn),
+      undergroundOn: !!(window.viewer && window.viewer.__mapUndergroundOn)
     }
   },
   computed: {
+    hasRightPanel () {
+      return ['pick', 'place', 'road', 'spatial', 'attr', 'comp', 'stat'].includes(this.activeTool) || !!this.activePopTool
+    },
     /**
      * 左右面板宽度以 CSS 变量下发（--panel-left-w / --panel-right-w）。
      *
@@ -566,7 +612,7 @@ export default {
     bottomInsets () {
       return {
         left: panelInset(this.layout, 'left'),
-        right: panelInset(this.layout, 'right')
+        right: this.hasRightPanel ? panelInset(this.layout, 'right') : 30
       }
     },
     /** 左面板折叠位移：整块滑出屏幕（= 面板宽 + 屏边 30），展开时不加 transform */
@@ -605,21 +651,43 @@ export default {
   },
   watch: {
     /**
-     * 切走拾取工具（退出拾取 / 换别的工具）时清空上一次的拾取结果。
+     * 工具切换时同步右面板展开状态，并清理上一工具的临时数据。
      *
-     * ★ 为什么放在 activeTool 上而不是每个 toggle 里各写一遍：
-     *   拾取面板是右面板的**默认回退分支**（见模板最后的 v-else），换工具后它
-     *   并不会被销毁，下一次回到默认面板就会把上一次的属性原样端出来，
-     *   展厅里极易被当成「当前地块的真实数据」（测试问题 P2-02）。
-     *   收口在 activeTool 一个 watcher 上，任何退出路径（卡片再点一次、
-     *   切到别的工具、插件自己 cancelAll）都能覆盖到。
+     * 右面板功能激活时展开右侧布局。这样此前手动折叠过面板后，重新
+     * 打开对应功能仍会看到它自己的面板。无面板工具结束后，右侧保持隐藏。
      */
     activeTool (next) {
+      if (this.hasRightPanel && this.layout.right.collapsed) {
+        this.layout.setCollapsed('right', false)
+      }
       if (next !== 'pick') this.resetPickResult()
+      // 地名面板随工具卸载，切走时清掉它的属性行（底部属性表随之收起）
+      if (next !== 'place') this.placeRows = []
+      // 切换工具时，底部属性表里没有内容就收起：表里只会出现空间/属性/综合
+      // 查询的结果（由 startAttrGridDockWatch 自动展开）和地名定位选中的要素属性，
+      // 道路定位等工具的结果都在右面板，空表展开着只占地方（「暂无数据」）。
+      if (this._attrGridOpen !== true && !this.placeRows.length && !this.layout.bottom.collapsed) {
+        this.layout.setCollapsed('bottom', true)
+      }
+    },
+    /** 地名定位选中 / 取消选中 → 底部属性表跟着展开 / 恢复折叠 */
+    placeRows (rows, prev) {
+      if (rows && rows.length) {
+        if (!prev || !prev.length) this._placeRowsPrevCollapsed = this.layout.bottom.collapsed
+        if (this.layout.bottom.collapsed) this.layout.setCollapsed('bottom', false)
+      } else if (prev && prev.length && this._placeRowsPrevCollapsed === true) {
+        this.layout.setCollapsed('bottom', true)
+      }
     }
   },
   created () {
     this._pickRequestSequence = 0
+    /** 本次点击切片拾取是否已命中（命中后插件晚到的结果不再覆盖，见 handlePickResult） */
+    this._pickMvtHit = false
+    /** 插件拾取命中的是哪次点击（切片那条线「没拾到」时据此不清空面板） */
+    this._pickPluginHitId = 0
+    /** 插件最近一次 identify 查的是哪个图层（用来给面板补「当前图层」） */
+    this._pluginPickLayer = null
     // 拾取结果：payload 是 {name,value} 行数组；false = 取消拾取 / 未拾中
     this.$bus.$on('showPickQueryPop', this.handlePickResult)
     // 道路定位弹窗开关（插件按钮 / 弹窗自带关闭钮都会发）
@@ -633,18 +701,23 @@ export default {
     // 综合统计弹窗开关
     this.$bus.$on('showQueryStatisticPop', this.handleStatPopEvent)
     // 其余插件弹窗工具的开关事件（数据驱动注册）
+    this._pluginPopListeners = []
     PLUGIN_TOOLS.forEach((tool) => {
       if (!tool.event) return
-      this.$bus.$on(tool.event, (payload) => this.handlePluginPopEvent(tool.key, payload))
+      const handler = (payload) => this.handlePluginPopEvent(tool.key, payload)
+      this._pluginPopListeners.push({ event: tool.event, handler })
+      this.$bus.$on(tool.event, handler)
     })
     this.loadRoadConfig()
     this.loadSpatialConfig()
     this.loadAttrConfig()
     this.loadCompConfig()
     this.loadStatConfig()
+    this.installIdentifyToleranceHook()
   },
   beforeDestroy () {
     this._pickRequestSequence++
+    if (identifyHookOwner === this) identifyHookOwner = null
     this.stopAttrGridDockWatch()
     this.$bus.$off('showPickQueryPop', this.handlePickResult)
     this.$bus.$off('showQueryRoadPop', this.handleRoadPopEvent)
@@ -652,10 +725,7 @@ export default {
     this.$bus.$off('showQueryAttributePop', this.handleAttrPopEvent)
     this.$bus.$off('showQueryComprehensivePop', this.handleCompPopEvent)
     this.$bus.$off('showQueryStatisticPop', this.handleStatPopEvent)
-    PLUGIN_TOOLS.forEach((tool) => {
-      if (!tool.event) return
-      this.$bus.$off(tool.event, this.handlePluginPopEvent)
-    })
+    this._pluginPopListeners.forEach(({ event, handler }) => this.$bus.$off(event, handler))
     this.stopLayerProbe()
     this.removeLayerNameHandler()
     // 切模块 = 本页被销毁：把拾取结果与图层名一并归零，
@@ -686,18 +756,29 @@ export default {
      */
     startAttrGridDockWatch () {
       if (this._attrGridTimer) return
+      this._dockedGrids = new Map()
       this._attrGridTimer = setInterval(() => {
         const dock = this.$el && this.$el.querySelector('.screen-bottom-dock')
+        this._dockedGrids.forEach((origin, grid) => {
+          if (!grid.isConnected || !grid.__queryOwner || grid.__queryOwner._isDestroyed) this._dockedGrids.delete(grid)
+        })
         // ★ 可能存在多个结果表节点（插件重建查询结果时），全部搬进抽屉
         const grids = dock ? Array.from(document.querySelectorAll('.pop.bottom-table.info-table'))
           .filter(g => g.parentNode !== dock) : []
         grids.forEach(grid => {
+          if (!this.$el.contains(grid)) return
+          this._dockedGrids.set(grid, { parent: grid.parentNode, next: grid.nextSibling })
           dock.appendChild(grid)
           grid.classList.add('is-docked')
         })
-        const first = dock && dock.querySelector('.pop.bottom-table.info-table')
         // 停靠判定看插件自己的 v-show 内联显隐
-        const open = !!(first && first.style.display !== 'none')
+        const open = !!(dock && Array.from(dock.querySelectorAll('.pop.bottom-table.info-table')).some(grid => grid.style.display !== 'none'))
+        // 显隐同步到 .is-open：文件尾样式只对 .is-open 强制 flex，隐藏时不再被 !important 顶出来
+        if (dock) {
+          dock.querySelectorAll('.pop.bottom-table.info-table').forEach((grid) => {
+            grid.classList.toggle('is-open', grid.style.display !== 'none')
+          })
+        }
         if (open === this._attrGridOpen) return
         this._attrGridOpen = open
         if (open) {
@@ -711,6 +792,13 @@ export default {
       }, 300)
     },
     stopAttrGridDockWatch () {
+      if (this._dockedGrids) {
+        this._dockedGrids.forEach(({ parent, next }, grid) => {
+          grid.classList.remove('is-docked', 'is-open')
+          parent.insertBefore(grid, next && next.parentNode === parent ? next : null)
+        })
+        this._dockedGrids.clear()
+      }
       if (this._attrGridTimer) {
         clearInterval(this._attrGridTimer)
         this._attrGridTimer = null
@@ -763,6 +851,99 @@ export default {
       if (!this.pickActive) {
         this.resetPickResult()
         this.clearPickHighlight()
+      }
+    },
+
+    /**
+     * 插件拾取的请求修正（插件是压缩包，改不了它的参数，只能在请求发出前处理）。
+     * ① 容差：插件发 identify 时容差写死为 1~2，而且按固定 600px 宽的 imageDisplay 换算，实际只
+     *   相当于屏幕上约 2~3 个像素。地名点这类小符号，点在圆点上但偏离真实坐标几个像素就查不到
+     *   （实测点在圆点中心仍偏差约 6.5 像素，服务端返回空要素）。拾取查询激活期间，把 identify
+     *   请求（请求体里的 tolerance，或地址栏里的 tolerance=）改写成约 PICK_TOLERANCE_PX 个屏幕像素。
+     * ② 图层名：identify 的结果不带图层名。插件查询前会逐个取勾选图层的元数据，从里面记住
+     *   「数据集 / 要素类 → 图层名」，identify 命中后据此给面板补上「当前图层」。
+     */
+    installIdentifyToleranceHook () {
+      identifyHookOwner = this
+      if (identifyHookInstalled) return
+      identifyHookInstalled = true
+      const active = () => !!(identifyHookOwner && identifyHookOwner.pickActive)
+      const tolerance = () => {
+        const canvas = window.viewer && window.viewer.scene && window.viewer.scene.canvas
+        const width = canvas && canvas.clientWidth ? canvas.clientWidth : 1200
+        // 服务端 1 个容差单位 = 画布宽 / 600 个屏幕像素（插件的 imageDisplay 固定为 600×400）
+        return Math.max(2, Math.ceil(PICK_TOLERANCE_PX * 600 / width))
+      }
+      const isIdentify = (url) => IDENTIFY_URL.test(String(url || ''))
+      const rewriteUrl = (url) => String(url).replace(
+        /([?&]tolerance=)\d+(?:\.\d+)?/i,
+        (match, prefix) => prefix + tolerance()
+      )
+      const rewriteBody = (body) => (typeof body === 'string'
+        ? body.replace(/"tolerance":\s*\d+(?:\.\d+)?/g, () => `"tolerance":${tolerance()}`)
+        : body)
+      const parseJson = (text) => {
+        try {
+          return JSON.parse(text)
+        } catch (error) {
+          return null
+        }
+      }
+      const rememberLayerName = (url, text) => {
+        const response = parseJson(text)
+        const result = response && response.result
+        if (!result || !Array.isArray(result.Datasets)) return
+        const id = (/^[^?#]*\?(?:[^#]*&)?id=([^&#]+)/.exec(url) || [])[1]
+        const name = layerTreeName(id) || (result.DBConectionString && result.DBConectionString.Name) || ''
+        if (!name) return
+        result.Datasets.forEach((dataset) => {
+          (dataset.FeatureClasses || []).forEach((featureClass) => {
+            identifyLayerNames[dataset.DatasetName + '/' + featureClass.TableName] = name
+          })
+        })
+      }
+      const identifyLayerName = (body) => {
+        const request = parseJson(body)
+        const param = request && request.param
+        return (param && identifyLayerNames[param.dataset + '/' + param.featureclass]) || ''
+      }
+      const rememberHit = (layerName) => {
+        const owner = identifyHookOwner
+        if (owner && owner.pickActive) owner._pluginPickLayer = { seq: owner._pickRequestSequence, name: layerName }
+      }
+
+      const rawOpen = XMLHttpRequest.prototype.open
+      const rawSend = XMLHttpRequest.prototype.send
+      XMLHttpRequest.prototype.open = function (method, url) {
+        const target = String(url || '')
+        if (isIdentify(target)) {
+          this.__identifyUrl = target
+          if (active() && /[?&]tolerance=/i.test(target)) arguments[1] = rewriteUrl(target)
+        } else if (IDENTIFY_META_URL.test(target)) {
+          this.addEventListener('loadend', () => rememberLayerName(target, this.responseText))
+        }
+        return rawOpen.apply(this, arguments)
+      }
+      XMLHttpRequest.prototype.send = function (body) {
+        if (active() && this.__identifyUrl && typeof body === 'string') {
+          const layerName = identifyLayerName(body)
+          // 发出时就登记：这一层若命中，插件随后发来的属性行就归在这个图层下（见 handlePickResult）
+          if (layerName) rememberHit(layerName)
+          return rawSend.call(this, rewriteBody(body))
+        }
+        return rawSend.apply(this, arguments)
+      }
+      const rawFetch = window.fetch
+      if (typeof rawFetch === 'function') {
+        window.fetch = function (input, init) {
+          if (active() && typeof input === 'string' && isIdentify(input)) {
+            if (/[?&]tolerance=/i.test(input)) input = rewriteUrl(input)
+            if (init && typeof init.body === 'string') {
+              init = Object.assign({}, init, { body: rewriteBody(init.body) })
+            }
+          }
+          return rawFetch.call(this, input, init)
+        }
       }
     },
 
@@ -1137,10 +1318,11 @@ export default {
 
     /**
      * 开启地下模式：纯 Cesium 场景开关（插件里没有对应组件）。
-     * 开：scene.undergroundMode = true + 隐藏地表球体 + 允许相机进入地表以下；
+     * 开：scene.undergroundMode = true + 允许相机进入地表以下，地表不做任何改动；
      * 关：全部还原。第二次点击卡片即关闭。
-     * ⚠ 以卡片状态（activeTool）驱动而不是回读 scene.undergroundMode——
-     *   SuperMap 场景属性连续写入时回读不可靠。
+     * ⚠ 不隐藏地表（globe.show = false）——那样场景里的模型会一起消失；
+     *   也不把地表改半透明（globe.globeAlpha），地表保持原样。
+     * 开关状态随共享 viewer 保存，切模块回来后仍能关闭之前开启的模式。
      */
     toggleUnderground () {
       const viewer = window.viewer
@@ -1149,20 +1331,16 @@ export default {
         return
       }
       const scene = viewer.scene
-      const on = this.activeTool !== 'underground'
-      // ⚠ 顺序有讲究：恢复 globe.show = true 会把 SuperMap 的 undergroundMode
-      // 顶回 true，所以关路径必须先恢复地表、再关地下模式；
-      // 开路径反过来（先开地下模式、再藏地表），实测两序都不能反。
-      if (on) {
-        scene.undergroundMode = true
-        if (scene.globe) scene.globe.show = false
-      } else {
-        if (scene.globe) scene.globe.show = true
-        scene.undergroundMode = false
-      }
+      this.closeOtherTools('underground')
+      const on = !this.undergroundOn
+      this.undergroundOn = on
+      viewer.__mapUndergroundOn = on
+      scene.undergroundMode = on
       // 允许相机缩放到地表以下（还原时收回）
-      scene.screenSpaceCameraController.minimumZoomDistance = on ? -1000 : 0
-      this.activeTool = on ? 'underground' : ''
+      const controller = scene.screenSpaceCameraController
+      if (on) viewer.__mapMinimumZoomDistance = controller.minimumZoomDistance
+      controller.minimumZoomDistance = on ? -1000 : (viewer.__mapMinimumZoomDistance === undefined ? 0 : viewer.__mapMinimumZoomDistance)
+      this.activeTool = 'underground'
     },
 
     /**
@@ -1178,11 +1356,13 @@ export default {
         return
       }
       const queue = (viewer.scene._layers && viewer.scene._layers._layerQueue) || []
-      if (!queue.length) {
+      if (!queue.length && !this.heightOn) {
         this.$screenToast.info('当前场景没有已加载的图层，开启高程前请先加载图层')
         return
       }
+      this.closeOtherTools('terrainHeight')
       this.heightOn = !this.heightOn
+      viewer.__mapHeightOn = this.heightOn
       queue.forEach((layer) => {
         try {
           if (typeof layer.setDemAvailable === 'function') {
@@ -1192,7 +1372,7 @@ export default {
           }
         } catch (error) { /* 单个图层设置失败不影响其它图层 */ }
       })
-      this.activeTool = this.heightOn ? 'terrainHeight' : ''
+      this.activeTool = 'terrainHeight'
     },
 
     /** v-for 里的 ref 是数组，统一在这里取引擎实例 */
@@ -1295,8 +1475,22 @@ export default {
     handlePickResult (payload) {
       this._lastPluginPickPayload = payload
       const rows = Array.isArray(payload) ? payload : []
+      // ★ 插件的拾取是异步的（identify 回包后才发本事件），对同一次点击它和切片拾取
+      //   的结果谁先谁后不确定。规则：本次点击切片拾取**已经命中并显示**了结果，
+      //   插件晚到的结果不采纳（否则面板会换成另一个要素）；切片没命中时插件结果照常显示
+      //   （粉色点等插件图层的要素就是走这里），并记下是哪次点击命中的，
+      //   让切片那条线在「没拾到」时不再清空面板（否则一闪而过）。
+      if (this._pickMvtHit) return
       this.pickRows = rows.length ? rows : null
-      if (!rows.length) this.pickLayer = ''
+      if (rows.length) {
+        this._pickPluginHitId = this._pickRequestSequence
+        // identify 命中：用请求发出时记下的图层名补「当前图层」（见 installIdentifyToleranceHook）
+        const pending = this._pluginPickLayer
+        if (!this.pickLayer && pending && pending.seq === this._pickRequestSequence) this.pickLayer = pending.name
+      } else {
+        this.pickLayer = ''
+        this._pluginPickLayer = null
+      }
     },
 
     /**
@@ -1307,6 +1501,9 @@ export default {
     resetPickResult () {
       this.pickRows = null
       this.pickLayer = ''
+      this._pickMvtHit = false
+      this._pickPluginHitId = 0
+      this._pluginPickLayer = null
     },
 
     /**
@@ -1327,19 +1524,18 @@ export default {
           try {
             if (this.pickActive) {
               const requestId = ++this._pickRequestSequence
+              this._pickMvtHit = false
+              this._pluginPickLayer = null
               this.clearPickHighlight()
-              // ★ 混合拾取（MVT 是补充，不覆盖原有功能）：插件引擎的 LEFT_CLICK
-              //   先于本处理器执行，并经总线抛出本次点击的判定——
-              //   非空 rows = 它拾中了原有要素（S3M/实体/管线），结果已进面板，
-              //   这里**必须保留、绝不清除**，只补图层名；
-              //   false/空 = 它没拾中（纯影像区域）→ 才轮到 MVT pickFeatures
-              //   + 业务库回查。所以面板复位必须放在闸门**之后**。
-              const pluginRows = this._lastPluginPickPayload
+              // ★ 插件引擎的 LEFT_CLICK 先执行，但它的结果是异步回包后才发总线的，
+              //   此刻读到的 _lastPluginPickPayload 是**上一次**点击的，不能拿来当
+              //   「本次已拾中」的依据（否则上一次拾中会让这一次的切片拾取被跳过）。
+              //   本次点击是否命中三维要素，以 scene.pick 为准；插件若真的拾中了，
+              //   它的 rows 稍后经 handlePickResult 进面板。
               let hit3d = null
               try { hit3d = window.viewer.scene.pick(movement.position) } catch (error) { hit3d = null }
               const src3d = (hit3d && (hit3d.id || hit3d)) || null
-              const pluginHit = Array.isArray(pluginRows) && pluginRows.length > 0
-              if (pluginHit || src3d) {
+              if (src3d) {
                 // 原有拾取命中：补图层名（插件 payload 不带图层名，尽力取）
                 try {
                   const primitive = (hit3d && hit3d.primitive) || hit3d || null
@@ -1417,9 +1613,10 @@ export default {
               }
             } catch (error) { /* 图层树不可达时保留服务返回的名称 */ }
           }
-          this.pickLayer = layerName || this.pickLayer
-          // ★ 不再用切片属性占位（用户不要「闪一下 shp 属性」）：先清空面板
-          //   等业务库回查；业务库未命中 → 面板完全空白（见 loadBusinessContent）。
+          // 切片命中：标记后插件晚到的结果不再覆盖本次（见 handlePickResult）
+          this._pickMvtHit = true
+          // ★ 图层名不在这里先显示：业务库回查若未命中面板会整体清空，先显示再清
+          //   就是用户看到的「一闪而过」；统一在回查结束后一起显示（见 loadBusinessContent）。
           this.pickRows = []
           this.drawPickHighlight(feature.geojson)
           // ★ 业务库内容：按唯一键（宗地编号/项目名称）回查业务记录，
@@ -1431,9 +1628,15 @@ export default {
           const keyOf = name => Object.keys(fd).find(k => k.toLowerCase() === String(name).toLowerCase())
           const crzdbhKey = keyOf(SLICE_UNIQUE_FIELDS.land)
           const facKey = keyOf(SLICE_UNIQUE_FIELDS.facility)
-          const uniqueKey = String((crzdbhKey && fd[crzdbhKey]) || (facKey && fd[facKey]) || '')
-          if (uniqueKey) {
-            this.loadBusinessContent((layerName || '').indexOf('地块') > -1 ? 'land' : 'facility', uniqueKey, requestId)
+          // ★ 模块类型按要素自带的唯一值字段判定，不按图层名猜：大屏图层树里的名称
+          //   是用户起的别名（如「经营性用地1125」不含「地块」），按名称猜会把地块
+          //   拿去配套项目名称里查，必然查不到。
+          const crzdbh = crzdbhKey ? String(fd[crzdbhKey] || '').trim() : ''
+          const facilityName = facKey ? String(fd[facKey] || '').trim() : ''
+          if (crzdbh) {
+            this.loadBusinessContent('land', crzdbh, requestId, layerName)
+          } else if (facilityName) {
+            this.loadBusinessContent('facility', facilityName, requestId, layerName)
           } else {
             // 唯一键缺失 → 面板完全空白（用户规则：没拾取到就什么都不显示）
             this.pickRows = []
@@ -1444,11 +1647,14 @@ export default {
         if (requestId !== this._pickRequestSequence) return
         // 3D 对象已在 probe 里拦截走插件原有拾取；到这里 = 纯影像区域
         // 且 MVT 也没拾中 → 真没有可拾取的内容。
+        // ★ 插件（identify）在这次点击里已经拾中了别的图层要素（如粉色点）→ 保留它的结果
+        if (this._pickPluginHitId === requestId) return
         // ★ 用户规则：拾取不到就静默保持空面板，不弹提示（避免让人以为报错）
         this.pickLayer = ''
         this.pickRows = []
       } catch (error) {
         if (requestId !== this._pickRequestSequence) return
+        if (this._pickPluginHitId === requestId) return
         this.pickRows = []
         this.$message.error((error && error.message) || '拾取要素失败，请检查 MVT 服务')
       }
@@ -1457,22 +1663,25 @@ export default {
     /**
      * 业务库内容加载：按唯一键（宗地编号 / 项目名称）回查业务记录，
      * 查到后把右面板字段表替换为**业务字段**（中文标签）。
-     * ★ 用户规则：业务库未命中 / 查询失败 → 面板保持完全空白
-     *   （不回退切片属性、不显示演示数据），只有拾到业务记录才显示内容。
+     * ★ 用户规则：MVT 图层拾取只显示业务表内容。业务库未命中 / 查询失败 →
+     *   面板保持空白，不回退切片属性（切片属性是 shp 的内部字段，不是给用户看的内容）。
      * ★ requestId 竞态校验：连续拾取时，旧拾取触发的业务查询返回作废
      *   （面板只显示最新一次拾取的内容）。
      * @param {string} sourceType 'land' / 'facility'
      * @param {string} uniqueKey  唯一键值（宗地编号 / 项目名称）
      * @param {number} requestId  触发本次查询的拾取序号
+     * @param {string} layerName  图层名（命中后显示）
      */
-    loadBusinessContent (sourceType, uniqueKey, requestId) {
+    loadBusinessContent (sourceType, uniqueKey, requestId, layerName) {
       const isLand = sourceType === 'land'
       const req = isLand
-        ? queryLandAdminPage({ pageNo: 1, pageSize: 1, crzdbh: uniqueKey })
+        ? queryLandAdminPage({ pageNo: 1, pageSize: 20, crzdbh: uniqueKey })
         : queryFacilityAdminPage({ pageNo: 1, pageSize: 1, srr: uniqueKey, srrMode: 'fold' })
       req.then((res) => {
         if (requestId !== this._pickRequestSequence) return
-        const record = res && res.success && res.result && res.result.records && res.result.records[0]
+        const records = (res && res.success && res.result && res.result.records) || []
+        // 宗地编号是模糊匹配：津X（挂）2019-023 也会查出 2019-023A，取与切片编号最贴近的一条
+        const record = isLand ? this.bestLandRecord(records, uniqueKey) : records[0]
         if (!record) {
           // 业务库无对应记录 → 面板完全空白（连当前图层名也清掉）
           this.pickRows = []
@@ -1488,12 +1697,28 @@ export default {
           rows.push({ name: this.pickFieldLabel(key, isLand), value: String(record[key] == null ? '' : record[key]) })
         })
         this.pickRows = rows
+        // 命中后才显示图层名（与上面 pickMvtFeature 里的「不先显示」对应，避免闪一下）
+        if (layerName) this.pickLayer = String(layerName)
       }).catch(() => {
         // 业务查询失败（网络/权限）→ 面板完全空白
         if (requestId !== this._pickRequestSequence) return
         this.pickRows = []
         this.pickLayer = ''
       })
+    },
+
+    /**
+     * 模糊查出的多条宗地里取与切片编号对应的那条。
+     * 业务表的编号多带一个「号」字（津X（挂）2019-023号），比较时两边都去掉「号」和空白。
+     * 完全相等优先；都不相等（理论上不会）取编号最短的一条。
+     */
+    bestLandRecord (records, uniqueKey) {
+      const normalize = value => String(value == null ? '' : value).replace(/[\s号]/g, '').toUpperCase()
+      const target = normalize(uniqueKey)
+      const exact = records.find(record => normalize(record[SLICE_UNIQUE_FIELDS.land]) === target)
+      if (exact) return exact
+      return records.slice().sort((a, b) =>
+        String(a[SLICE_UNIQUE_FIELDS.land] || '').length - String(b[SLICE_UNIQUE_FIELDS.land] || '').length)[0]
     },
 
     /**
@@ -1548,11 +1773,40 @@ export default {
       let geometry = null
       try { geometry = JSON.parse(geojson) } catch (error) { return }
       if (!geometry || !Array.isArray(geometry.coordinates)) return
+      this._pickHighlightEntities = []
+      // 点要素（配套项目等）：青色圆点 + 白边
+      if (geometry.type === 'Point' || geometry.type === 'MultiPoint') {
+        const points = geometry.type === 'Point' ? [geometry.coordinates] : geometry.coordinates
+        points.forEach(c => this._pickHighlightEntities.push(viewer.entities.add({
+          position: Cesium.Cartesian3.fromDegrees(c[0], c[1], 0),
+          point: {
+            pixelSize: 14,
+            color: Cesium.Color.AQUA,
+            outlineColor: Cesium.Color.WHITE,
+            outlineWidth: 2,
+            heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+            disableDepthTestDistance: Number.POSITIVE_INFINITY
+          }
+        })))
+        return
+      }
+      // 线要素：青色描边
+      if (geometry.type === 'LineString' || geometry.type === 'MultiLineString') {
+        const lines = geometry.type === 'LineString' ? [geometry.coordinates] : geometry.coordinates
+        lines.forEach(line => this._pickHighlightEntities.push(viewer.entities.add({
+          polyline: {
+            positions: line.map(c => Cesium.Cartesian3.fromDegrees(c[0], c[1], 0)),
+            width: 4,
+            material: Cesium.Color.AQUA,
+            clampToGround: true
+          }
+        })))
+        return
+      }
       const polygons = geometry.type === 'Polygon' ? [geometry.coordinates]
         : geometry.type === 'MultiPolygon' ? geometry.coordinates : []
       if (!polygons.length) return
       const toPositions = ring => ring.map(c => Cesium.Cartesian3.fromDegrees(c[0], c[1], 0))
-      this._pickHighlightEntities = []
       polygons.forEach(rings => {
         const validRings = rings.filter(ring => Array.isArray(ring) && ring.length >= 4)
         if (!validRings.length) return
@@ -1722,12 +1976,19 @@ export default {
     flex: 1;
     min-height: 0;
     height: auto !important;
-    // 裁掉动画页签停在看不见位置的「交叉道路」隐藏页签，
-    // 否则它从面板右缘露出来，看起来像多了一条滚动条
-    overflow: hidden !important;
+    // ⚠ 不能给内容区加 overflow:hidden：组件库的页签是横向滑动式的
+    // （内容区 display:flex + margin-left 负值，内容区本身只有一页宽），
+    // 选中第二个页签时它的内容正好落在内容区边框之外，裁切会把
+    // 「交叉道路」整个裁掉（实测：内容区 x=935~1250，选中页签 x=1251 起）。
+    // 裁切交给外层 .ant-tabs（组件库自带 overflow:hidden）。
+    overflow: visible !important;
   }
 
-  &__road-host /deep/ .ant-tabs-content .ant-tabs-tabpane {
+  // ⚠ 只能给「选中」的页签 100% 高：组件库把未选中的页签隐藏成 height:0，
+  // 这条选择器如果带上未选中页签，优先级更高，会把 height:0 盖掉——
+  // 未选中页签就会继续占满高度，把选中的页签顶到面板下方、被 overflow 裁掉
+  // （表现为切到「交叉道路」后整个内容区空白）。
+  &__road-host /deep/ .ant-tabs-content .ant-tabs-tabpane-active {
     height: 100%;
   }
 
@@ -2029,9 +2290,12 @@ export default {
       left: 0;
       right: 0;
       bottom: 0;
+      display: flex !important;
+      flex-direction: column !important;
       width: 100% !important;
       height: 100% !important;
-      overflow-y: auto !important;
+      min-height: 0 !important;
+      overflow-y: hidden !important;
       overflow-x: hidden !important;
       background: transparent !important;
       box-shadow: none !important;
@@ -2040,8 +2304,13 @@ export default {
       // 旧浮层的左右并排改纵向堆叠
       .pop-left {
         position: relative !important;
+        display: flex !important;
+        flex: 1 1 0 !important;
+        flex-direction: column !important;
         width: 100% !important;
+        height: 100% !important;
         min-width: 0 !important;
+        min-height: 0 !important;
         left: auto !important;
         top: auto !important;
         background: transparent !important;
@@ -2057,26 +2326,51 @@ export default {
     }
 
     // 旧标题栏压成零高（关闭钮绝对定位不受影响）、旧标题隐藏
-    /deep/ .comprehensive-pop .pop-header {
+    /deep/ .comprehensive-pop > .pop-left > .pop-header {
       height: 0 !important;
       overflow: visible;
       background: transparent !important;
     }
 
-    /deep/ .comprehensive-pop .pop-title {
+    /deep/ .comprehensive-pop > .pop-left > .pop-header .pop-title {
       display: none !important;
     }
 
-    /deep/ .comprehensive-pop .pop-close {
+    /deep/ .comprehensive-pop > .pop-left > .pop-header .pop-close {
       position: absolute !important;
       top: 6px !important;
       right: 6px !important;
       z-index: 5;
     }
 
+    // 保存与重命名窗有独立标题和表单，避免继承主查询窗的零高标题样式。
+    /deep/ .comprehensive-pop .BookAdd {
+      position: absolute !important;
+      top: 12px !important;
+      left: 10px !important;
+      right: 10px !important;
+      width: auto !important;
+      max-height: calc(100% - 24px);
+      overflow-y: auto;
+      padding: 0 8px 16px;
+      box-sizing: border-box;
+      background: #072d49 !important;
+      border: 1px solid #2c6b8a;
+      z-index: 20;
+      .pop-header { height: 42px !important; position: relative; }
+      .pop-title { display: flex !important; }
+      .pop-close { top: 12px !important; right: 4px !important; }
+      .row-div { min-height: 40px; }
+    }
+
     /deep/ .comprehensive-pop .pop-body {
+      flex: 1 1 auto !important;
+      min-height: 0 !important;
       width: 100% !important;
+      height: auto !important;
       padding: 6px 10px !important;
+      box-sizing: border-box !important;
+      overflow-y: auto !important;
     }
   }
 
@@ -2344,7 +2638,13 @@ export default {
   height: auto !important;
   margin: 0 !important;
   transform: none !important;
-  display: flex !important;
+  // ★ 只在插件自己显示它（v-show 非 none，由 startAttrGridDockWatch 同步到 .is-open）
+  //   时才强制 flex；否则它虽然 display:none 却被这里的 !important 顶成可见，
+  //   空的透明层会盖住抽屉里的其它内容（如地名定位的要素属性表）。
+  display: none !important;
+  &.is-open {
+    display: flex !important;
+  }
   flex-direction: column !important;
   // auto 兜底：万一分页不在弹层直接子级（flex 贴底失效），滚动条仍能到达
   overflow: auto !important;
@@ -2414,6 +2714,14 @@ export default {
   flex: 0 0 auto !important;
   margin: 4px 8px 6px !important;
   background: transparent !important;
+  white-space: nowrap !important;
+}
+.screen-bottom-dock .pop.bottom-table.info-table.is-docked .ant-pagination-options,
+.screen-bottom-dock .pop.bottom-table.info-table.is-docked .ant-pagination-options-quick-jumper {
+  display: inline-flex !important;
+  align-items: center !important;
+  flex: 0 0 auto !important;
+  white-space: nowrap !important;
 }
 // ★ 主题对齐大屏（替代插件老蓝绿 #09636e/#002422）：深蓝表头、青色文字、细分割线
 .screen-bottom-dock .pop.bottom-table.info-table.is-docked .ant-table-thead > tr > th {
@@ -2444,5 +2752,6 @@ export default {
 // 抽屉折叠时表格跟着藏起来
 .screen-bottom-dock.is-collapsed .pop.bottom-table.info-table.is-docked { display: none !important; }
 // 表格停靠期间隐藏抽屉的空态占位（标题用抽屉原生标题栏）
+.map-query-page-size { display: inline-block; width: 110px; margin-right: 8px; vertical-align: middle; }
 .map-screen.is-attr-grid-open .screen-bottom-dock__empty { visibility: hidden; }
 </style>

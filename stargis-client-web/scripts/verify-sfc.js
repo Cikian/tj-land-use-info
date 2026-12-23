@@ -35,6 +35,12 @@ const FILES = [
   // 改它的模板或 less 只能等到打包/跑起来才报错，顺手登记进来
   'src/views/screen/home/HomePlotModal.vue',
   'src/views/screen/map/index.vue',
+  'src/views/screen/map/MapToolPanel.vue',
+  'src/views/screen/map/queryAdapter.js',
+  'src/views/screen/map/spatialQuery.js',
+  'src/views/screen/analysis/labels.js',
+  'src/views/screen/analysis/statistics.js',
+  'src/views/screen/map/MapAttrTable.vue',
   'src/views/maps/components/Basic/HomeBasicBody.vue',
   'src/views/maps/S3dmViewer.vue',
   // 数据管理 · 地块 / 配套地块图形（GeoJSON）导入（2026-11 新增）：

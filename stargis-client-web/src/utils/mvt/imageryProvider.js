@@ -55,6 +55,36 @@ function pointInGeometry (lon, lat, geometry) {
   return polygons.some(rings => pointInRings(lon, lat, rings))
 }
 
+/** 点到线段的最小距离（平面经纬度近似，拾取容差用） */
+function distanceToSegment (px, py, ax, ay, bx, by) {
+  const dx = bx - ax; const dy = by - ay
+  const lengthSq = dx * dx + dy * dy
+  const t = lengthSq === 0 ? 0 : Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lengthSq))
+  const ex = ax + t * dx - px; const ey = ay + t * dy - py
+  return Math.sqrt(ex * ex + ey * ey)
+}
+
+/**
+ * 点击点到点 / 线要素的最近距离（经纬度度数）；面要素返回 Infinity（走 pointInGeometry）。
+ * ★ 点要素（配套项目等）和线要素原来被拾取直接跳过，导致「明明点到了却拾取不出来」。
+ */
+function distanceToGeometry (lon, lat, geometry) {
+  if (!geometry || !Array.isArray(geometry.coordinates)) return Infinity
+  const type = geometry.type
+  if (type === 'Point') return Math.hypot(geometry.coordinates[0] - lon, geometry.coordinates[1] - lat)
+  if (type === 'MultiPoint') return Math.min(...geometry.coordinates.map(c => Math.hypot(c[0] - lon, c[1] - lat)))
+  const lines = type === 'LineString' ? [geometry.coordinates]
+    : type === 'MultiLineString' ? geometry.coordinates : []
+  let best = Infinity
+  lines.forEach(line => {
+    for (let i = 1; i < line.length; i++) {
+      const d = distanceToSegment(lon, lat, line[i - 1][0], line[i - 1][1], line[i][0], line[i][1])
+      if (d < best) best = d
+    }
+  })
+  return best
+}
+
 /** Cesium 起始层最多覆盖四张瓦片，避免地方数据从全球层级逐层生成父瓦片。 */
 export function mvtMinimumLevel(C, scheme, rectangle, minimum, maximum) {
   let level = minimum
@@ -180,8 +210,13 @@ export async function createMvtImageryProvider(url, options = {}) {
     async pickFeatures(x, y, level, longitude, latitude) {
       if (destroyed) return undefined
       if (featureInfoTemplate) {
-        const pickUrl = featureInfoTemplate.replace(/\{longitude\}/ig, encodeURIComponent(longitude * 180 / Math.PI))
+        // ★ 点 / 线要素靠容差命中：按当前层级 8 个像素换算成米传给服务端
+        //   （服务端默认只认「点击点落在要素内」，点线要素永远点不中）
+        const metersPerPixel = 156543.03392 * Math.cos(latitude) / Math.pow(2, level)
+        const tolerance = Math.max(5, Math.round(metersPerPixel * 8))
+        let pickUrl = featureInfoTemplate.replace(/\{longitude\}/ig, encodeURIComponent(longitude * 180 / Math.PI))
           .replace(/\{latitude\}/ig, encodeURIComponent(latitude * 180 / Math.PI))
+        if (!/[?&]tolerance=/.test(pickUrl)) pickUrl += (pickUrl.includes('?') ? '&' : '?') + 'tolerance=' + tolerance
         const response = await fetch(pickUrl, { signal: options.signal })
         if (!response.ok) throw new Error('MVT 要素查询失败：HTTP ' + response.status)
         const payload = await response.json()
@@ -213,29 +248,54 @@ export async function createMvtImageryProvider(url, options = {}) {
       const tile = new VectorTile(new Pbf(bytes))
       const lonDeg = longitude * 180 / Math.PI
       const latDeg = latitude * 180 / Math.PI
+      // 点 / 线要素按像素容差命中（8px 换算成该层级的经纬度跨度），取离点击点最近的
+      const tolerance = 8 * (360 / Math.pow(2, level) / TILE_SIZE)
       const found = []
+      let nearestPoint = null; let nearestPointDistance = Infinity
+      let nearestLine = null; let nearestLineDistance = Infinity
+      const describe = (properties, name) => '<table style="color:#0a0a0a;font-size:13px">' +
+        Object.entries(properties)
+          .map(([k, v]) => `<tr><td style="padding:2px 8px;font-weight:bold">${k}</td><td style="padding:2px 8px">${v}</td></tr>`)
+          .join('') + '</table>'
       Object.keys(tile.layers).forEach(name => {
         if (options.sourceLayer && name !== options.sourceLayer) return
         const layer = tile.layers[name]
         for (let i = 0; i < layer.length; i++) {
           const feature = layer.feature(i)
-          if (feature.type !== 3) continue // 拾取查询按面要素（地块）
           const tileFeature = feature.toGeoJSON(tileXY.x, tileXY.y, level)
-          if (!pointInGeometry(lonDeg, latDeg, tileFeature.geometry)) continue
-          const info = new C.ImageryLayerFeatureInfo()
-          info.name = String(feature.properties.gid || feature.id || name + '#' + i)
-          info.data = feature.properties
-          // 外部 MVT 没有完整要素查询端点，只能高亮瓦片内返回的片段。
-          info.geojson = JSON.stringify(tileFeature.geometry)
-          info.description = '<table style="color:#0a0a0a;font-size:13px">' +
-            Object.entries(feature.properties)
-              .map(([k, v]) => `<tr><td style="padding:2px 8px;font-weight:bold">${k}</td><td style="padding:2px 8px">${v}</td></tr>`)
-              .join('') + '</table>'
-          info.coordinate = { longitude: lonDeg, latitude: latDeg }
-          found.push(info)
+          if (feature.type === 3) {
+            // 面：严格点内判定
+            if (!pointInGeometry(lonDeg, latDeg, tileFeature.geometry)) continue
+            const info = new C.ImageryLayerFeatureInfo()
+            info.name = String(feature.properties.gid || feature.id || name + '#' + i)
+            info.data = feature.properties
+            // 外部 MVT 没有完整要素查询端点，只能高亮瓦片内返回的片段。
+            info.geojson = JSON.stringify(tileFeature.geometry)
+            info.description = describe(feature.properties, name)
+            info.coordinate = { longitude: lonDeg, latitude: latDeg }
+            found.push(info)
+            continue
+          }
+          if (feature.type !== 1 && feature.type !== 2) continue
+          const distance = distanceToGeometry(lonDeg, latDeg, tileFeature.geometry)
+          if (distance > tolerance) continue
+          if (feature.type === 1 && distance < nearestPointDistance) {
+            nearestPointDistance = distance; nearestPoint = { feature, tileFeature, name, index: i }
+          } else if (feature.type === 2 && distance < nearestLineDistance) {
+            nearestLineDistance = distance; nearestLine = { feature, tileFeature, name, index: i }
+          }
         }
       })
-      return found.length ? found : undefined
+      if (found.length) return found
+      const nearest = nearestPoint || nearestLine
+      if (!nearest) return undefined
+      const info = new C.ImageryLayerFeatureInfo()
+      info.name = String(nearest.feature.properties.gid || nearest.feature.id || nearest.name + '#' + nearest.index)
+      info.data = nearest.feature.properties
+      info.geojson = JSON.stringify(nearest.tileFeature.geometry)
+      info.description = describe(nearest.feature.properties, nearest.name)
+      info.coordinate = { longitude: lonDeg, latitude: latDeg }
+      return [info]
     },
     cancelRequests() { controllers.forEach(controller => controller.abort()) },
     destroy() { destroyed = true; provider.cancelRequests() },

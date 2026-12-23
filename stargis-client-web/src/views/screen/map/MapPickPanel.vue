@@ -110,6 +110,10 @@ export default {
     },
     currentLayer () {
       return this.layerName || ''
+    },
+    /** 空态：还没有拾取结果（模板据此显示「请在地图上拾取要素」） */
+    isEmpty () {
+      return !this.displayRows.length
     }
   }
 }

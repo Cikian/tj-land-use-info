@@ -3,7 +3,7 @@
 > **所有 agent 在改任何代码之前，先读完这一页。**
 > 这里只放「不知道就会踩坑、且代价很高」的信息；细节指向 `docs/` 下的专项文档。
 >
-> 最近更新：2026-10-09　维护人：见 git log　**改错了会连带影响别人**，请连同「变更记录」一起更新。
+> 最近更新：2026-12-22　维护人：见 git log　**改错了会连带影响别人**，请连同「变更记录」一起更新。
 
 ---
 
@@ -674,6 +674,19 @@ SQL 合法、无异常、结果恒为 0 行，最难查的一类「静默空结�
 
 ---
 
+### 3.20 地图插件的状态、监听与上传登记边界
+
+2026-12-22 报告3复测发现以下问题，相关实现和证据见 `docs/测试报告3地图与配套分析修复复测记录.md`。
+
+- Vue 2 指令钩子参数依次为 `el, binding, vnode`。查询适配器需要第三个参数中的组件实例。静态构建无法验证指令实际运行，分页、清除和新结果展开需在浏览器交互复测。
+- 空间查询的连接元数据和字段元数据分两次返回，两次都要核对当前图层与请求序号。查询应等待字段加载完成。数据源请求与分页回调还需保留提交时的图层、范围和序号，防止迟到结果显示到新图层。`spatialQuery.js` 使用单次调用的代理上下文拦截结果回调，其余读写转发原 Vue 实例，保留插件坐标转换与连接映射。
+- 旧统计插件在 `created` 注册总线监听，`isShow` 的 watch 又重复调用注册方法。销毁时按实例记录解绑回调，避免清掉其它模块监听。将插件结果 DOM 移入底抽屉后，销毁前先归还原节点。
+- 旧标注插件的 `$once` 监听会被重复关闭消耗。重复使用通过公开弹窗方法恢复，清标注通过插件对象的关闭方法释放，仅清本工具创建的实体。
+- 文件字节传完后，解压和元数据登记可能仍在途。上传批次固定归属到登记完成，候选、目录请求分别校验序号。关闭拦截提示与真正的上传错误分开保存，避免成功后残留提示。
+- DBF 包含二进制头、字段描述与非文本字段。字符集探测只采样完整记录内的 C 字段，跳过删除记录，不能把整个文件当文本解码。该修复防止新导入误判，已经存成替换字符的数据需要正确源文件恢复。
+
+---
+
 ## 4. 常用命令速查
 
 ```powershell
@@ -770,6 +783,10 @@ git status --porcelain
 
 | 日期 | 变更 | 说明 |
 |---|---|---|
+| 2026-12-22 | 行政区/街道查询误报失败时复核空结果 | 默认场景燃气测试数据的坐标范围不与天津行政区或街道边界重叠。原生 `/queryPaged` 对区域无命中返回 `vrcode=-1, vrmsg=null`，相同条件 `/query` 明确成功并返回0条。空间查询仅在区域服务分页返回该特定旧格式错误后，以同条件普通查询复核，且要求成功码、features数组为空及所有已有数量字段明确为0；复核失败和其它错误仍报错。浏览器实测西青区、南开区及西青区中北镇空结果，全市域697条与第二页正常。未动源数据、坐标和中台。回归46项、SFC125文件、修改文件ESLint及生产构建通过。 |
+| 2026-12-22 | 管线定位高亮改为青色并补齐三维模型分支 | GeoJSON 描边、面填充和地下线遮挡材质使用二维拾取相同的 AQUA（#00FFFF）。查询插件的 RsterStarisGeometry、RsterDataSourceGeometry 原方法仍会直接给模型染红，适配器在原方法后改为青色并保留相机定位。当前引擎普通 S3M 光照程序会继续乘紫色材质的环境色，导致青色变蓝，因此仅在查询定位期间补齐选中片元的替换色输出，未选中片元沿用原程序。清除、关闭时恢复对象色、选色模式及渲染程序并移除监听，未改厂商文件及中台配置。真实页面通过图层管理加载燃气图层，双击 OID 6 显示青色，切换 OID 5、清除、关闭复测通过。报告3回归15项、面板23项、空间查询22项、SFC125文件及修改文件 ESLint 通过。 |
+| 2026-12-22 | 空间查询图层信息与查询响应乱序修复 | 浏览器延迟行政区元数据后切燃气，复现界面显示燃气、查询参数却为 GLQJ。另用原生网络响应暂停复现切行政区后迟到燃气结果显示697条。新增空间查询专用适配，等待两阶段元数据、隔离过期响应、合并加载期间重复查询，并区分服务错误与成功空结果。未改数据源配置或坐标声明。自动回归22项及SFC检查125个文件通过，真实数据复测见报告补充记录。 |
+| 2026-12-22 | 修复空间查询区域列表数据库类型 | 默认场景的行政区、街道数据源元数据均声明为 MySQL（类型码 1），空间查询插件的区域列表方法却固定发送 `kingbasees`，导致元数据读取成功后查询服务无法打开数据源。`queryAdapter.js` 改为沿用平台 `getDataBaseType` 映射。复测行政区 17 条、街道 19 个区共 300 条，全市行政区查询返回 200/success 和 17 条。ESLint 与 `verify-sfc` 的 124 个文件检查通过。 |
 | 2026-10-09 | 建立本文件 | 汇总目录结构、高危陷阱、命令速查、检查单 |
 | 2026-10-09 | **改写 §3.1** | 原来只写「必须 install」，容易被理解成配置有问题。实际是 Maven 的 reactor 机制：`-pl` 只把选中模块放进 reactor，其余模块从 `.m2` 取。改为解释原因 + 给出 `-am` 这个更省事的做法（已实测 `-pl … -am` 会构建 3 个模块），并把 §4/§5 的命令同步加上 `-am` |
 | 2026-10-13 | 大屏新增「配套分析管理」页面骨架 | stargis-client-web：新增 `views/screen/analysis/`（左工具箱 11 项 + 右面板壳 + 底部属性条），接线 `screen/index.vue`（模板分支 / import / components / IMPLEMENTED_MENUS / show-clock）；11 个功能图标取自旧库 stargis_menu 的功能映射（成熟分析旧系统即复用 gxtj.png），白模按现行工具图标配色重上色后落为 `assets/screen-blue/analysis-*.png`。**功能面板本体待接入**：接入点集中在 `analysis/index.vue` 的 `__host` 容器与 `toggleToolByKey`，写法参照 map/index.vue 的 PLUGIN_TOOLS 模式 |
@@ -918,3 +935,8 @@ git status --porcelain
 
 | 2026-12-03 | **新增 §3.19 + 附件/档案上传支持解压 zip / rar / 7z（可选，默认不解压）** | 需求：经营性用地、配套项目附件与档案卷内文件上传时支持压缩包，并可选择把包内文件解到当前分类下（开关默认关）。实现分三块：① 后端新增 `ArchiveExtractSupport`（`land/common/util`）+ `POST /land/common/archive/extract`（`ArchiveExtractController`，权限 `land:data:attachment` 或 `land:archive:add` / `edit`，`Logical.OR`）：zip 用 JDK `ZipFile`（先 UTF-8 后 GBK，Windows 包中文名不乱码）、7z 用 commons-compress `SevenZFile`（+`org.tukaani:xz`，LZMA2 必需）、rar 用 junrar（纯 Java，**仅 RAR4**，RAR5 给"改用 zip/7z"的可执行提示且不影响上传）；解压只把文件拉到**压缩包所在目录**并回 `{files[], skipped[]}`，不落库——附件仍走 `/land/data/attachment/save`、档案仍随 `/land/archive/add` 或 `/edit` 提交，两个模块的业务校验一行没动。三条守卫：条目名只取最后一段 + 落盘名重新生成（路径穿越失效）、FORBIDDEN_EXTS（jsp/php/exe…）+ 上传白名单双过滤（防止"塞进 zip 就能进库"）、数量/单文件/总量三道上限且写出过程累计判（zip bomb 会撒谎声明尺寸）。② 四个前端入口加开关并实现「解压成功不留压缩包 / 失败或零解出则按普通文件保留 + 说明原因」三种态：管理端 `AttachmentUploadModal` `ArchiveFileTable`、大屏 `AttachmentUploadModal` `ArchiveFileTable`；新增 `src/api/land/archiveExtract.js`（大屏走 `javaPostAction`）。③ 回归：`ArchiveExtractSupportTest` 8 例（拉平/重名加序号/穿越名与 jsp 被拦/GBK 包/7z/RAR 坏包文案/300 上限）+ `ArchiveExtractControllerTest` 6 例（入口路径闸门）全绿；两端 `verify-sfc`（68 / 119）+ 改动文件 `eslint --no-ignore` 通过；顺带把 4 个之前不在自检清单里的文件登记进 `scripts/verify-sfc.js`。**遗留**：真实 RAR4 样本需在部署环境各传一次（junrar 只读不写，测试里造不出合法 rar）。 |
 | 2026-12-08 | **修「Windows 打的 GBK 中文名 zip 解不出来」（§3.19）** | 回归时 `ArchiveExtractSupportTest#extractGbkNamedZipFallsBackToGbk` 红，报「压缩包无法解析（invalid CEN header (bad entry name)）」。真因不是包坏了：JDK 11.0.19+ 把条目名编码校验提前到开包阶段（`ZipFile$Source.checkUTF8` → `initCEN`），GBK 字节过 UTF-8 校验直接抛 `java.util.zip.ZipException`；而 `readZip` 只把 `IllegalArgumentException` 当作「字符集猜错、换 GBK 再试」的信号，`ZipException` 落进通用 catch 被当成包损坏 —— 于是 Windows 资源管理器 / 老 WinRAR 打的 zip 一律解不出来。改法：`catch (IllegalArgumentException \| ZipException e)` 同走 GBK 重试（真损坏的包在 GBK 那遍仍会报错，文案不变）。验证：`mvn -o -pl jeecg-module-land -am test -Pit -Dtest=ArchiveExtractSupportTest` → **8/8 全绿**，`ArchiveExtractControllerTest` 6/6 全绿。 |
+
+| 2026-12-22 | 测试报告3地图与配套分析修复及复测 | 保留用户地名/道路定位与MVT改动，补齐四查询分页、清除、高亮、自动展开、完整字段值、配置弹层和工具开关。修复标注重入、S3M埋深读取、统计/断面互斥、中文图例及重复监听。附件固定上传归属至登记结束并隔离旧请求。DBF按文本字段探测编码。前端自检124文件、Node回归30项、后端64项、浏览器77个断言及生产构建通过，构建有40条警告。真实区域源打开失败、存量乱码及文件夹原始子目录展示的范围见复测记录，未改真实业务数据。 |
+| 2026-12-22 | **属性查询道路结果高亮误报修复** 真实查询“线上-道路”按道路名称“迎水道”返回2条有效 MultiLineString，定位线已显示但页面误报高亮失败。原因是插件传裸 Geometry 给 Cesium GeoJsonDataSource，以及 Stargis `viewer.flyTo` 返回 thenable 却没有 `.catch()`。Geometry 包装为 Feature，flyTo 结果用 `Promise.resolve` 兼容。真实浏览器调用高亮后数据源成功加入、2条线实体、无 toast。报告3回归15、空间46、面板23、附件6、SFC125及改动文件 ESLint 通过。未提交或发布 |
+| 2026-12-22 | **综合查询右侧高度与属性表分页换行** 综合查询 `.pop-left` / `.pop-body` 原按内容高度布局，内部滚动区比右面板短并因约1px溢出提前显示滚动条。改为纵向弹性布局，表单区填满剩余高度且仅在真实溢出时滚动。分页 options 与 quick jumper 改为 nowrap 单行弹性布局。浏览器复测面板表单区可视高度填满、滚动高度与可视高度相等。面板回归26项及报告3 15项、空间46项、附件6项、SFC125、ESLint和构建通过。未提交或发布 |
+| 2026-12-22 | **四类查询清除状态补齐** 综合查询清除后残留 `dataType`，综合统计清除后残留 `statisticFieldType`。纳入公共查询状态重置，保留图层树与可选数据源列表。真实页面逐个复测空间查询、属性查询、综合查询、综合统计，筛选与范围状态均复位，模拟定位高亮的数据源均移除。报告3 15项、空间查询46项、地图面板26项、SFC 125文件、改动文件 ESLint 和生产构建通过，构建有40条既有警告。未提交或发布 |

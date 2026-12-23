@@ -5,6 +5,7 @@ import org.jeecg.modules.land.spatial.config.SpatialProperties;
 import org.jeecg.modules.land.spatial.service.IShpImportService;
 import org.jeecg.modules.land.spatial.service.engine.GeotoolsEngine;
 import org.jeecg.modules.land.spatial.service.engine.IShpImportEngine;
+import org.jeecg.modules.land.spatial.service.engine.PrjSridDetector;
 import org.jeecg.modules.land.spatial.service.engine.Shp2pgsqlEngine;
 import org.jeecg.modules.land.spatial.support.PgSupport;
 import org.jeecg.modules.land.spatial.vo.SpatialPrecheckVO;
@@ -150,23 +151,10 @@ public class ShpImportServiceImpl implements IShpImportService {
             }
             PgSupport.checkIdentifier(tableName, "表名");
 
-            // 3) SRID：表单优先，其次 .prj 识别，最后默认 4326
-            if (srid <= 0) {
-                srid = detectSrid(shpFile);
-            }
-
-            // 3.5) 追加模式 .prj 优先：追加文件的真实基准以 .prj 声明为准，
-            //      与表单默认值不一致时必须改标（2026-11-15 实测踩坑：追加 SHP 是
-            //      CM 120E 基准，被表单默认 4548 错标，坐标整体错位一个带宽——
-            //      同一份数据在图层上分裂成两团）。临时表按真实 SRID 标注后，
-            //      appendStagedToTarget 的 ST_Transform 会自动转到目标表基准。
-            if (appendMode) {
-                int prjSrid = detectSrid(shpFile);
-                if (prjSrid > 0 && prjSrid != srid) {
-                    log.info("[spatial] 追加导入：.prj 声明 SRID={} 与表单 SRID={} 不一致，以 .prj 为准", prjSrid, srid);
-                    srid = prjSrid;
-                }
-            }
+            // 3) 坐标系：只认 .prj（上传后自动识别，不再让使用者选 SRID）。
+            //    标准坐标系 / 地方坐标系的判定要连目标库做（见 resolveSrid），这里先读 .prj 和样点
+            PrjSridDetector.Result prj = PrjSridDetector.detect(shpFile);
+            double[] sample = prj.found ? PrjSridDetector.samplePoint(shpFile) : null;
 
             // 4) 目标库处理：
             //    overwrite=覆盖重建（整库删除后重建，服务端再验一次"本系统导入"才允许删，
@@ -180,6 +168,9 @@ public class ShpImportServiceImpl implements IShpImportService {
             }
             PgSupport.createDatabaseIfAbsent(host, port, dbName, user, password);
             PgSupport.enablePostgis(host, port, dbName, user, password);
+            // 4.5) 定坐标系：.prj 为准（标准 EPSG 或登记地方坐标系）；没有 .prj 才退回表单值 / 4326
+            String[] sridInfo = resolveSrid(host, port, dbName, user, password, prj, sample, srid);
+            int sridUsed = Integer.parseInt(sridInfo[0]);
             if (appendMode) {
                 requireTargetTable(host, port, dbName, tableName, user, password);
             } else {
@@ -199,7 +190,7 @@ public class ShpImportServiceImpl implements IShpImportService {
             ctx.password = password;
             ctx.dbName = dbName;
             ctx.tableName = tableName;
-            ctx.srid = srid;
+            ctx.srid = sridUsed;
             ctx.shpFile = shpFile;
             ctx.props = props;
             ctx.appendMode = appendMode;
@@ -216,8 +207,8 @@ public class ShpImportServiceImpl implements IShpImportService {
             // 6) 替换式登记（清单 + 出图数据源都在服务端完成，前端不再重复注册）
             replaceRegistration(dbName, host, port, user, password);
 
-            return ShpImportResultVO.ok(dbName, tableName, rows, engine.name(), srid,
-                    System.currentTimeMillis() - t0);
+            return ShpImportResultVO.ok(dbName, tableName, rows, engine.name(), sridUsed,
+                    sridInfo[1], sridInfo[2], System.currentTimeMillis() - t0);
         } finally {
             cleanup(workDir);
         }
@@ -1130,27 +1121,35 @@ public class ShpImportServiceImpl implements IShpImportService {
     }
 
 
-    /** 从同名 .prj 粗略识别 SRID；识别不出返回 4326 */
-    private int detectSrid(File shpFile) {
-        String name = shpFile.getName();
-        File prj = new File(shpFile.getParentFile(), name.substring(0, name.lastIndexOf('.')) + ".prj");
-        if (prj.isFile()) {
-            try {
-                // Java 11+ 的 Files.readString 不可用，用 readAllBytes 兼容 Java 8
-                String wkt = new String(Files.readAllBytes(prj.toPath()), java.nio.charset.StandardCharsets.UTF_8);
-                String upper = wkt.toUpperCase();
-                if (upper.contains("117") && (upper.contains("CGCS2000") || upper.contains("CHINA_GEODETIC"))) {
-                    return 4547; // CGCS2000 3度带 CM 117E（天津地块数据）
+    /**
+     * 定坐标系：.prj 为准，不再让使用者选 SRID（判定与登记见 PrjSridDetector）。
+     * 有 .prj：能对上标准坐标系就用其 EPSG 编号；对不上（地方坐标系）则登记为库内自定义 SRID。
+     * 没有 .prj：退回表单值；表单也没有按 4326，并在结果里说明。
+     * @param formSrid 表单传入的 SRID（没有 .prj 时的退路；0 = 未填）
+     * @return [SRID, 来源(prj|prj-custom|form|default), 说明文字]
+     */
+    private String[] resolveSrid(String host, int port, String dbName, String user, String password,
+                                 PrjSridDetector.Result prj, double[] sample, int formSrid) {
+        if (prj.found) {
+            try (Connection conn = PgSupport.connect(host, port, dbName, user, password)) {
+                Integer epsg = sample == null ? null : PrjSridDetector.matchStandardSrid(conn, prj.wkt, sample);
+                if (epsg != null) {
+                    return new String[]{String.valueOf(epsg), "prj", "EPSG:" + epsg};
                 }
-                if (upper.contains("WGS_1984") || upper.contains("WGS 84")) return 4326;
-                if (upper.contains("XIAN_1980") || upper.contains("XIAN 80")) return 4610;
-            } catch (IOException e) {
-                log.warn("读取 .prj 失败（忽略，使用默认 SRID）：{}", e.getMessage());
+                int custom = PrjSridDetector.registerCustomSrid(conn, prj);
+                if (custom > 0) {
+                    return new String[]{String.valueOf(custom), "prj-custom",
+                            "地方坐标系「" + prj.name + "」（自定义 SRID " + custom + "）"};
+                }
+            } catch (SQLException e) {
+                log.warn("[spatial] 识别 .prj「{}」的坐标系失败：{}", prj.name, e.getMessage());
             }
         }
-        return 4326;
+        if (formSrid > 0) {
+            return new String[]{String.valueOf(formSrid), "form", "EPSG:" + formSrid};
+        }
+        return new String[]{"4326", "default", "EPSG:4326"};
     }
-
 
     private void cleanup(File dir) {
         if (dir == null || !dir.exists()) return;

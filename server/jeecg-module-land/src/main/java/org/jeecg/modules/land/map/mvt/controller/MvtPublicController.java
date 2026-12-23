@@ -36,9 +36,10 @@ public class MvtPublicController {
     @GetMapping("/{source}/{schema}/{table}/{geometry}/pick")
     public ResponseEntity<Map<String, Object>> pick(@PathVariable String source, @PathVariable String schema,
             @PathVariable String table, @PathVariable String geometry,
-            @RequestParam double longitude, @RequestParam double latitude) {
+            @RequestParam double longitude, @RequestParam double latitude,
+            @RequestParam(value = "tolerance", defaultValue = "0") double tolerance) {
         Map<String, Object> body = new java.util.LinkedHashMap<>();
-        body.put("features", service.pick(source, schema, table, geometry, longitude, latitude));
+        body.put("features", service.pick(source, schema, table, geometry, longitude, latitude, tolerance));
         return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "no-store").body(body);
     }
 

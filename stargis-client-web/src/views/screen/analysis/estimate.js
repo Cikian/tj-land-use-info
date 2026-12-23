@@ -43,3 +43,15 @@ export function readEstimateLand (props) {
     crj
   }
 }
+
+/** 按旧版 ptgsManager.js 计算，返回万元区间并保留两位小数。 */
+export function estimateRange (crj) {
+  const ptf = Number(crj) * 10000
+  const num = ptf / 2 * 0.3
+  const roundHundredth = value => Math.round((value + 1e-9) * 100) / 100
+  return {
+    // 以万元为单位保留到分，防止 JavaScript 浮点尾差进入界面。
+    low: roundHundredth(ptf / 2 - num),
+    high: roundHundredth(ptf / 2 + num)
+  }
+}

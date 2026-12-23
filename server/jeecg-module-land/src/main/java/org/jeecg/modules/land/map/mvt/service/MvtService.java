@@ -152,15 +152,24 @@ public class MvtService {
 
     public List<Map<String, Object>> pick(String source, String schema, String name, String geometry,
                                           double longitude, double latitude) {
+        return pick(source, schema, name, geometry, longitude, latitude, 0d);
+    }
+
+    /** toleranceMeters：点 / 线要素的拾取容差（米），0 = 只认点击点落在要素内 */
+    public List<Map<String, Object>> pick(String source, String schema, String name, String geometry,
+                                          double longitude, double latitude, double toleranceMeters) {
         if (!Double.isFinite(longitude) || !Double.isFinite(latitude)
                 || longitude < -180 || longitude > 180 || latitude < -90 || latitude > 90) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "拾取坐标必须是有效的经纬度");
+        }
+        if (!Double.isFinite(toleranceMeters) || toleranceMeters < 0 || toleranceMeters > 500) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "拾取容差必须在 0~500 米之间");
         }
         Catalog catalog = resolveCatalog(source);
         MvtTable table = resolve(catalog, layerKey(schema, name, geometry));
         requireAvailable(table);
         try {
-            return postgis.pick(connections.get(source), table, longitude, latitude);
+            return postgis.pick(connections.get(source), table, longitude, latitude, toleranceMeters);
         } catch (RuntimeException ex) {
             log.warn("MVT 要素拾取失败，数据源={}，表={}.{}，异常类型={}", source, schema, name, ex.getClass().getSimpleName());
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "要素查询失败或超时，请检查来源几何和空间索引");

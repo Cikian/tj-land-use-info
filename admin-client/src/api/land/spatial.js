@@ -18,7 +18,8 @@ import { axios } from '@/utils/request'
  *   pgPassword     PG 密码
  *   dbName         目标库名（不存在则自动创建）
  *   tableName      目标表名（可空，取 shp 文件名）
- *   srid           坐标系（0=从 .prj 识别，识别不到默认 4326）
+ *   srid           不传：坐标系由后端按 zip 里的 .prj 自动识别——标准坐标系取 EPSG 编号，
+ *                  地方坐标系登记为库内自定义 SRID；没有 .prj 才按 4326
  *   importEngine   导入引擎（shp2pgsql / geotools，空取后端配置）
  *   existingPolicy 目标库已存在时的处理：connect=连接导入（默认）/ overwrite=覆盖重建
  */
@@ -48,7 +49,7 @@ export function getSpatialPgConfig () {
  * 导入是长事务（几十万行插入可能耗时几分钟），单独放宽超时到 10 分钟。
  *
  * @param {FormData} formData 含 file 与上述表单字段
- * @returns {Promise} result 里含 dbName / tableName / rowCount / engine / srid / elapsedMs
+ * @returns {Promise} result 里含 dbName / tableName / rowCount / engine / srid / sridSource / sridName / elapsedMs
  */
 export function importShp (formData) {
   return uploadAction(spatialUrl.importShp, formData, { timeout: 600000 })

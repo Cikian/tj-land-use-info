@@ -40,7 +40,7 @@
       >
         <img class="map-tools__card-bg" :src="isCardActive(index, tool) ? hf.toolCardActive : hf.toolCard" alt="" aria-hidden="true" />
         <screen-icon class="map-tools__icon" :name="tool.icon" :size="44" :stroke-width="1.5" />
-        <span class="map-tools__label">{{ tool.label }}</span>
+        <span class="map-tools__label">{{ toolLabel(tool) }}</span>
       </button>
     </section>
   </div>
@@ -79,7 +79,9 @@ export default {
      * 当前激活的工具 key（'' = 无）。
      * 已接入工具的选中态全部由父容器统一管理，本地不再维护。
      */
-    activeTool: { type: String, default: '' }
+    activeTool: { type: String, default: '' },
+    heightOn: { type: Boolean, default: false },
+    undergroundOn: { type: Boolean, default: false }
   },
   data () {
     return {
@@ -110,7 +112,14 @@ export default {
     }
   },
   methods: {
+    toolLabel (tool) {
+      if (tool.key === 'terrainHeight') return this.heightOn ? '关闭高程' : '开启高程'
+      if (tool.key === 'underground') return this.undergroundOn ? '关闭地下模式' : '开启地下模式'
+      return tool.label
+    },
     isCardActive (index, tool) {
+      if (tool.key === 'terrainHeight') return this.heightOn
+      if (tool.key === 'underground') return this.undergroundOn
       if (WIRED_KEYS.indexOf(tool.key) > -1) return (ACTIVE_KEY_OF[tool.key] || tool.key) === this.activeTool
       return index === this.activeIndex
     },
