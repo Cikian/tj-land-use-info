@@ -46,10 +46,18 @@
       · 横 / 纵断面 sectionH / sectionV —— 共用 PipeManager 的
         SectionalAnalysis 引擎：卡片弹出插件内嵌模式清单，程序选择对应模式；
         横断面画切线，纵断面点选管线，结果由插件自身生成。
+      · 配套估算 estimate —— **页面自实现**（复刻旧版 ptgsAnalysis.html /
+        spaceQuery.js 的道路配套费算法）：复用 drawPolygon.js 绘制引擎，沿道路
+        画一个闭合范围，所画的每条边当作一条道路（长度 = 边长）列在右面板，
+        逐条选等级；按范围识别所在行政区（行政区界图层取自「空间查询」的功能
+        配置，查询走地图管理空间查询同一个查询服务），取该区的配套费系数
+        （业务库 land_estimate_ptfy，面板可改可存）→ 下限
+        Σ(长度×等级单价)×系数×1.1、上限 Σ(长度×55)×系数×1.3（万元），
+        算法见 estimateRoadRange。
 
     已接入（净距 / 覆土 / 流向 / 爆管 / 开挖）：各自的地图引擎与结果弹窗
     由本页按激活工具挂载；结果表按功能停靠到右侧或底部属性表。
-    成熟度分析使用本页的图层开关；配套估算沿用旧版 ptgsManager.js 公式。
+    成熟度分析使用本页的图层开关。
   -->
   <div class="analysis-screen" :style="panelStyle" @pointerdown.capture="startSectionResultDrag">
     <!--
@@ -330,29 +338,52 @@
             </div>
             <div v-else class="analysis-screen__maturity-empty">暂无成熟度图层，待图层服务接入后在此配置</div>
           </template>
-          <!-- ★ 配套估算（页面自实现，前端复刻旧系统 ptgsManager 区间公式）：
-               拾取地块 → 读出让金 → 出配套费估算区间（出让金的
-               35% ~ 65%），结果显示在本面板。 -->
+          <!-- ★ 配套估算（页面自实现，复刻旧版 ptgsAnalysis 的道路配套费算法）：
+               沿道路画一个闭合范围 → 所画的每条边当作一条道路（长度 = 边长）→
+               按范围识别所在行政区（行政区界图层取自「空间查询」的功能配置）→ 取该区
+               的配套费系数 → 逐条选等级 → 出「预估配套费」区间。 -->
           <template v-else-if="activeTool === 'estimate'">
             <div class="analysis-screen__estimate">
-              <div v-if="estimateLoading" class="analysis-screen__estimate-empty" role="status">正在读取地块及出让金…</div>
-              <template v-else-if="estimateResult">
-                <div class="analysis-screen__estimate-row">
-                  <span>出让宗地编号</span>
-                  <b>{{ estimateResult.crzdbh || '—' }}</b>
-                </div>
-                <div class="analysis-screen__estimate-row">
-                  <span>地块名称</span>
-                  <b>{{ estimateResult.dkmc || '—' }}</b>
-                </div>
+              <div class="analysis-screen__estimate-row">
+                <span>行政区划</span>
+                <b>{{ estimateDistrict || (estimateRoads.length ? '未识别' : '绘制范围后自动识别') }}</b>
+              </div>
+              <div class="analysis-screen__estimate-row">
+                <span>配套费系数</span>
+                <input v-model="estimatePtfy" type="number" min="0" step="any" class="analysis-screen__estimate-input" :disabled="!estimateDistrict">
+                <button type="button" class="analysis-screen__estimate-save" :disabled="estimateSaving || !estimateDistrict" @click="saveEstimatePtfy">{{ estimateSaving ? '保存中…' : '保存' }}</button>
+              </div>
+              <div class="analysis-screen__estimate-actions">
+                <button type="button" class="analysis-screen__estimate-btn" @click="startEstimateDraw">绘制图形</button>
+                <button type="button" class="analysis-screen__estimate-btn" @click="cancelEstimateDraw">清除</button>
+              </div>
+              <p class="analysis-screen__estimate-note">{{ estimateDrawing ? '沿道路画一个闭合范围：左键加点，双击或右键结束' : '点「绘制图形」后沿道路画一圈，每条边按一条道路估算' }}</p>
+              <p v-if="estimateMessage" class="analysis-screen__estimate-message" role="status">{{ estimateMessage }}</p>
+              <table v-if="estimateRoads.length" class="analysis-screen__estimate-table">
+                <thead>
+                  <tr><th>道路</th><th>长度（米）</th><th>等级</th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="road in estimateRoads" :key="road.name">
+                    <td>{{ road.name }}</td>
+                    <td>{{ road.lengthM }}</td>
+                    <td>
+                      <select v-model="road.grade" class="analysis-screen__estimate-input">
+                        <option v-for="grade in roadGrades" :key="grade.label" :value="grade.label">{{ grade.label }}</option>
+                      </select>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+              <template v-if="estimateRoads.length && estimateRange.factor > 0">
                 <div class="analysis-screen__estimate-interval">
-                  <span>市政配套费估算区间</span>
-                  <b>{{ estimateResult.low }} ~ {{ estimateResult.high }}</b>
+                  <span>预估配套费</span>
+                  <b>{{ estimateRange.low }} ~ {{ estimateRange.high }}</b>
                   <i>万元</i>
                 </div>
-                <p class="analysis-screen__estimate-note">按出让金的 35% ~ 65% 估算，结果单位为万元</p>
+                <p class="analysis-screen__estimate-note">共 {{ estimateRoads.length }} 条道路、{{ estimateRange.totalLength }} 米。算法：下限 = Σ(长度 × 等级单价) × 系数 × 1.1，上限 = Σ(长度 × 55) × 系数 × 1.3；等级单价（万元 / 米）主干路 55、次干路 30、支路 15、配套完善道路 0。</p>
               </template>
-              <div v-else class="analysis-screen__estimate-empty" role="status">{{ estimateMessage || '请在地图上点击一个出让地块' }}</div>
+              <p v-else-if="estimateRoads.length" class="analysis-screen__estimate-note">请先填写该区的配套费系数</p>
             </div>
           </template>
         </div>
@@ -484,8 +515,13 @@
 
 <script>
 import AnalysisToolPanel, { ANALYSIS_TOOLS } from './AnalysisToolPanel.vue'
-import { queryLandAdminPage } from '@/api/land/landAdmin'
-import { estimateLandCode, readEstimateLand, estimateRange } from './estimate'
+import {
+  ROAD_GRADES, ptfyFor, districtLayerId, districtNameField, dominantDistrict,
+  roadsFromRing, estimateRoadRange
+} from './estimate'
+import { loadEstimatePtfyList, saveEstimatePtfyValue } from '@/api/land/estimate'
+import { startDraw } from '@/views/screen/drawPolygon'
+import { parsePolygons } from '@/views/screen/geoPolygons'
 import { clearPluginLabels, readDepth } from './labels'
 import { getLayerTreePop } from '@/views/screen/layerTreeBridge'
 import { getAction } from '@/api/manage'
@@ -610,13 +646,20 @@ export default {
       maturityLayers: MATURITY_LAYERS,
       activeMaturityLabel: '',
       /**
-       * 配套估算（页面自实现，前端复刻旧系统 ptgsManager 的区间公式）：
-       * estimateResult = { crzdbh 出让宗地编号, dkmc 地块名称,
-       * low/high 配套费估算区间（万元）}，拾取地块后填充。
+       * 配套估算（页面自实现，复刻旧版 ptgsAnalysis 的道路配套费算法）：
+       * 沿道路画一个范围 → 所画的每条边当作一条道路（长度 = 边长）→ 每条路选等级
+       * → 按范围识别所在行政区（行政区界图层取自「空间查询」的功能配置）→ 取该区
+       * 的配套费系数（业务库 land_estimate_ptfy）→ Σ(长度×等级单价)×系数×1.1 ~
+       * Σ(长度×55)×系数×1.3 万元，见 estimateRoadRange。
        */
-      estimateResult: null,
-      estimateLoading: false,
+      estimateDistrict: '',
+      estimatePtfy: null,
+      estimatePtfyMap: {},
+      estimateSaving: false,
+      estimateRoads: [],
+      estimateDrawing: false,
       estimateMessage: '',
+      roadGrades: ROAD_GRADES,
       /**
        * 五个统计类型入口：label 是界面文案，event 是对应统计弹窗监听的
        * 总线事件（= 中台配置键）。弹窗内部 $on(event, payload)，
@@ -652,6 +695,15 @@ export default {
     }
   },
   computed: {
+    /** 配套估算：当前道路列表 + 区划系数下的区间（万元），等级 / 系数变化即重算 */
+    estimateRange () {
+      return estimateRoadRange(this.estimateRoads, this.estimatePtfy)
+    },
+    /** 「空间查询」功能配置里的行政区界图层 id（与地图管理的空间查询同一份配置） */
+    estimateDistrictLayerId () {
+      const item = (this.pipePopConfig || {}).QuerySpatial
+      return item ? districtLayerId(item.dataurl || item.dataURL) : ''
+    },
     /** 激活工具的定义（右面板标题用）；未激活时为 null */
     activeToolDef () {
       return ANALYSIS_TOOLS.find((tool) => tool.key === this.activeTool) || null
@@ -703,7 +755,10 @@ export default {
     this.loadPipeConfig()
     // 自绘埋深标注的实体 id 列表（非响应式，避免 Vue 深度观察 Cesium 对象）
     this._depthLabels = []
-    this._estimatePickSequence = 0
+    // 配套估算画完后留在地图上的范围图形（Cesium 实体，非响应式）
+    this._estimateEntities = null
+    // 行政区识别的请求序号：重画范围后，旧范围的识别结果不能覆盖新的
+    this._estimateLocateSequence = 0
   },
   mounted () {
     // 引擎随页面挂载（v-if pipeConfig），按钮可能已经渲染：先搬一次，
@@ -755,7 +810,8 @@ export default {
     // 埋深标注 / 配套估算的拾取句柄与自绘标注随页面销毁清理（地图是跨页共享的）
     this.stopDepthLabelPick()
     this.clearDepthLabels()
-    this.stopEstimatePick()
+    this.stopEstimateDraw()
+    this.clearEstimateDrawing()
   },
   methods: {
     /** 搬动原节点以保留插件的导出、双击定位及详情事件，不复制表格和数据。 */
@@ -1289,7 +1345,10 @@ export default {
       })
       // 埋深标注 / 配套估算的拾取模式（页面自实现）随其它引擎一起复位
       if (keepKey !== 'depthLabel' && this._depthLabelHandler) this.stopDepthLabelPick()
-      if (keepKey !== 'estimate' && this._estimateHandler) this.stopEstimatePick()
+      if (keepKey !== 'estimate' && this._estimateDrawer) {
+        this.stopEstimateDraw()
+        this.clearEstimateDrawing()
+      }
       this.activeLabelTool = ''
       // 断面已画的剖面随其它引擎一起清掉
       if (keepKey !== 'sectional') {
@@ -2177,143 +2236,227 @@ export default {
     },
 
     /**
-     * 配套估算（页面自实现，前端复刻旧系统 ptgsManager 的区间公式）：
-     * 点卡片 → 进拾取模式 → 在地图上点一个出让地块 → 读出让宗地编号 /
-     * 地块名称 / 出让金（亿元）→ 按旧公式出配套费估算区间
-     * （出让金×10000 的一半，上下浮动 30%，即 35% ~ 65%）。
-     * 结果显示在右面板；再点一次卡片 = 退出拾取（不清已显示结果）。
+     * 配套估算（页面自实现，复刻旧版 ptgsAnalysis.html / spaceQuery.js 的道路配套费
+     * 算法）：点卡片进入绘制，沿道路画一个闭合范围 → 所画的每条边当作一条道路
+     * （长度 = 边长）列在右面板 → 识别范围所在行政区并取该区的配套费系数 →
+     * 出「预估配套费」区间（改等级 / 改系数即时重算，系数可保存到业务库）；
+     * 再点卡片 = 退出并清掉图形与结果。
+     * 绘制交互复用 drawPolygon.js（「添加地块」的绘制引擎）。
      */
     toggleEstimate () {
       if (this.activeTool === 'estimate') {
-        this.stopEstimatePick()
+        this.cancelEstimateDraw()
         this.activeTool = ''
         return
       }
       this.resetEngineStates('estimate')
+      this.activeTool = 'estimate'
+      this.loadEstimatePtfy()
+      if (!this.estimateDistrictLayerId) {
+        this.$screenToast.info('未配置行政区界：请在 GIS 功能配置「查询统计 → 空间查询」里配置后使用')
+      }
       try {
-        this.startEstimatePick()
+        this.startEstimateDraw()
       } catch (error) {
         this.$screenToast.info('地图未就绪，暂不可用')
+      }
+    },
+
+    startEstimateDraw () {
+      const viewer = window.viewer
+      if (!viewer || !viewer.scene) throw new Error('map not ready')
+      this.stopEstimateDraw()
+      this.clearEstimateDrawing()
+      this.estimateRoads = []
+      this.estimateDistrict = ''
+      this.estimatePtfy = null
+      this.estimateMessage = ''
+      this.estimateDrawing = true
+      this._estimateDrawer = startDraw(viewer, { onFinish: () => this.finishEstimateDraw() })
+    },
+
+    stopEstimateDraw () {
+      this.estimateDrawing = false
+      if (this._estimateDrawer) {
+        // 引擎 stop 只收回自己绘制中的预览面与监听（幂等）
+        this._estimateDrawer.stop()
+        this._estimateDrawer = null
+      }
+    },
+
+    /** 「清除」：结束绘制并清掉图形与结果，停留在配套估算面板。 */
+    cancelEstimateDraw () {
+      this.stopEstimateDraw()
+      this.clearEstimateDrawing()
+      this.estimateRoads = []
+      this.estimateDistrict = ''
+      this.estimatePtfy = null
+      this.estimateMessage = ''
+    },
+
+    /** 各行政区划的配套费系数（业务库 land_estimate_ptfy），进入工具时读一次。 */
+    async loadEstimatePtfy () {
+      try {
+        const res = await loadEstimatePtfyList()
+        if (!res || !res.success) throw new Error((res && res.message) || '读取失败')
+        const map = {}
+        ;(res.result || []).forEach((row) => { if (row && row.xzqh) map[row.xzqh] = row.ptfy })
+        this.estimatePtfyMap = map
+        // 系数读取比识别行政区慢时，按已经识别出的行政区补上
+        if (this.estimateDistrict && this.estimatePtfy === null) this.estimatePtfy = ptfyFor(map, this.estimateDistrict)
+      } catch (error) {
+        this.$screenToast.info('配套费系数读取失败：' + ((error && error.message) || '请检查业务服务'))
+      }
+    },
+
+    /** 面板上的「保存」：把当前行政区划的系数存到业务库，各处共用。 */
+    async saveEstimatePtfy () {
+      const factor = Number(this.estimatePtfy)
+      if (!this.estimateDistrict) {
+        this.$screenToast.info('请先绘制范围，识别出行政区划后再保存')
         return
       }
-      this.activeTool = 'estimate'
-      this.$screenToast.info('配套估算：请在地图上点击一个出让地块')
-    },
-
-    startEstimatePick () {
-      const Cesium = window.Cesium
-      const viewer = window.viewer
-      if (!Cesium || !viewer || !viewer.scene) throw new Error('map not ready')
-      if (this._estimateHandler) this.stopEstimatePick()
-      this._estimateHandler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas)
-      this._estimateHandler.setInputAction((movement) => {
-        this.handleEstimatePick(movement.position)
-      }, Cesium.ScreenSpaceEventType.LEFT_CLICK)
-    },
-
-    stopEstimatePick () {
-      // 地图跨页共享，退出工具后仍在途的切片/业务请求不得写回结果。
-      this._estimatePickSequence++
-      this.estimateLoading = false
-      if (this._estimateHandler) {
-        try { this._estimateHandler.destroy() } catch (error) { /* 已销毁则忽略 */ }
-        this._estimateHandler = null
+      if (this.estimatePtfy === '' || this.estimatePtfy === null || !Number.isFinite(factor) || factor < 0) {
+        this.$screenToast.info('请填写配套费系数（不能为负数）')
+        return
       }
-    },
-
-    async pickEstimateMvt (position, requestId) {
-      const Cesium = window.Cesium
-      const viewer = window.viewer
-      const ray = viewer.camera.getPickRay(position)
-      const hit = (ray && viewer.scene.globe.pick(ray, viewer.scene)) || viewer.camera.pickEllipsoid(position, viewer.scene.globe.ellipsoid)
-      if (!hit) return null
-      const cartographic = viewer.scene.globe.ellipsoid.cartesianToCartographic(hit)
-      const hit2 = viewer.camera.pickEllipsoid(new Cesium.Cartesian2(position.x + 100, position.y), viewer.scene.globe.ellipsoid)
-      let level = 16
-      if (hit2) {
-        const c2 = viewer.scene.globe.ellipsoid.cartesianToCartographic(hit2)
-        const degreesPerPixel = Math.abs(c2.longitude - cartographic.longitude) * 180 / Math.PI / 100
-        if (degreesPerPixel > 0) level = Math.max(0, Math.min(22, Math.round(Math.log2(360 / (degreesPerPixel * 256)))))
-      }
-      let pickError = null
-      for (let i = viewer.imageryLayers.length - 1; i >= 0; i--) {
-        const layer = viewer.imageryLayers.get(i)
-        const provider = layer && (layer.imageryProvider || layer._imageryProvider)
-        if (!layer || !layer.show || layer.alpha === 0 || !layer._mvtResourceId || !provider ||
-            typeof provider.pickFeatures !== 'function' || !provider.tilingScheme) continue
-        const maximum = Number.isFinite(provider.maximumLevel) ? provider.maximumLevel : 22
-        const minimum = Number.isFinite(provider.minimumLevel) ? provider.minimumLevel : 0
-        const pickLevel = Math.max(minimum, Math.min(level, maximum))
-        const tile = provider.tilingScheme.positionToTileXY(cartographic, pickLevel)
-        if (!tile) continue
-        try {
-          const features = await provider.pickFeatures(tile.x, tile.y, pickLevel, cartographic.longitude, cartographic.latitude)
-          if (requestId !== this._estimatePickSequence) return null
-          const candidates = (features || []).map(feature => readEstimateLand(feature.data || {}))
-          const land = candidates.find(item => item.crzdbh || item.crj !== null) || candidates.find(item => item.dkmc)
-          if (land) return land
-        } catch (error) {
-          // 上层服务失败仍可拾取下层地块；所有图层均未命中时再说明服务错误。
-          pickError = error
-        }
-      }
-      if (pickError) throw new Error('地块拾取失败，请检查 MVT 服务后重试')
-      return null
-    },
-
-    async loadEstimateLand (code, requestId) {
-      const normalized = estimateLandCode(code)
-      // 列表接口使用 LIKE，取首条可能误用另一宗地的金额，必须核对完整编号。
-      const keywords = [...new Set([normalized, code])]
-      for (const keyword of keywords) {
-        let pageNo = 1
-        let total = 0
-        do {
-          const res = await queryLandAdminPage({ pageNo, pageSize: 100, crzdbh: keyword })
-            .catch(() => { throw new Error('业务出让金查询失败，请检查业务服务及访问权限') })
-          if (requestId !== this._estimatePickSequence) return null
-          if (!res || !res.success) throw new Error('业务出让金查询失败，请检查业务服务及访问权限')
-          const page = res.result || {}
-          const records = page.records || []
-          const matches = records.filter(row => estimateLandCode(row.crzdbh) === normalized)
-          if (matches.length > 1) throw new Error('业务表中有多条同编号地块，请先核对宗地编号')
-          if (matches.length) return readEstimateLand(matches[0])
-          total = Number(page.total) || 0
-          if (!records.length) break
-          pageNo++
-        } while ((pageNo - 1) * 100 < total)
-      }
-      throw new Error('业务表未找到宗地「' + code + '」，请核对地块编号')
-    },
-
-    async handleEstimatePick (position) {
-      const requestId = ++this._estimatePickSequence
-      this.estimateResult = null
-      this.estimateMessage = ''
-      this.estimateLoading = true
+      this.estimateSaving = true
       try {
-        let picked = null
-        try { picked = window.viewer.scene.pick(position) } catch (error) { /* 影像图层继续走 MVT 拾取 */ }
-        let land = readEstimateLand(this.extractPickInfo(picked).props || {})
-        if (!land.crzdbh && land.crj === null) land = await this.pickEstimateMvt(position, requestId)
-        if (requestId !== this._estimatePickSequence) return
-        if (!land) throw new Error('未拾取到可估算地块，请点击已加载的出让地块图层')
-        if (land.crj === null) {
-          if (!land.crzdbh) throw new Error('地块没有出让金和宗地编号，无法查询业务出让金')
-          const businessLand = await this.loadEstimateLand(land.crzdbh, requestId)
-          if (requestId !== this._estimatePickSequence) return
-          land = { ...land, ...businessLand, dkmc: businessLand.dkmc || land.dkmc }
-        }
-        if (land.crj === null) throw new Error('该宗地未填写有效出让金，请在经营性用地业务信息中补录')
-        // 沿用旧版 ptgsManager.js 的区间公式，不把结果取整到整万元。
-        this.estimateResult = { ...land, ...estimateRange(land.crj) }
+        const res = await saveEstimatePtfyValue({ xzqh: this.estimateDistrict, ptfy: factor })
+        if (!res || !res.success) throw new Error((res && res.message) || '保存失败')
+        this.$set(this.estimatePtfyMap, this.estimateDistrict, factor)
+        this.$screenToast.info('已保存「' + this.estimateDistrict + '」的配套费系数')
       } catch (error) {
-        if (requestId !== this._estimatePickSequence) return
-        this.estimateMessage = (error && error.message) || '配套估算失败，请检查地块及业务服务后重试'
-        this.$screenToast.info(this.estimateMessage)
+        this.$screenToast.info('配套费系数保存失败：' + ((error && error.message) || '请检查业务服务'))
       } finally {
-        if (requestId === this._estimatePickSequence) this.estimateLoading = false
+        this.estimateSaving = false
       }
+    },
+
+    /**
+     * 按所画范围识别行政区：行政区界图层取自「空间查询」的功能配置，
+     * 查询走与地图管理空间查询同一个查询服务（VUE_DATA_SERVER_URL）。
+     */
+    async locateEstimateDistrict (ring) {
+      const request = this._estimateLocateSequence = (this._estimateLocateSequence || 0) + 1
+      const current = () => request === this._estimateLocateSequence && this.activeTool === 'estimate'
+      this.estimateDistrict = ''
+      this.estimatePtfy = null
+      const layerId = this.estimateDistrictLayerId
+      if (!layerId) {
+        this.estimateMessage = '未配置行政区界，无法识别行政区划：请在 GIS 功能配置「查询统计 → 空间查询」里配置'
+        return
+      }
+      this.estimateMessage = '正在识别所在行政区…'
+      try {
+        const meta = (await getAction('/app/basicinfo/metaJsonByClassId', { id: layerId, flag: true })).result
+        const dataset = meta && meta.Datasets && meta.Datasets[0]
+        const featureClass = dataset && dataset.FeatureClasses && dataset.FeatureClasses[0]
+        if (!meta || !meta.DBConectionString || !featureClass) throw new Error('行政区界图层的库表信息不可用')
+        const field = districtNameField(featureClass.FeatureFields)
+        if (!field) throw new Error('行政区界图层没有行政区名称字段')
+        const features = await this.queryDistrictFeatures(meta, ring)
+        if (!current()) return
+        const name = dominantDistrict(features, ring, field)
+        if (!name) throw new Error('范围内没有识别到行政区，请确认行政区界图层覆盖该范围')
+        this.estimateDistrict = name
+        this.estimatePtfy = ptfyFor(this.estimatePtfyMap, name)
+        this.estimateMessage = ''
+      } catch (error) {
+        if (current()) this.estimateMessage = '行政区识别失败：' + ((error && error.message) || '请检查查询服务')
+      }
+    },
+
+    /** 查与范围相交的行政区要素（请求体与空间查询插件的数据源查询同款）。 */
+    async queryDistrictFeatures (meta, ring) {
+      const conn = meta.DBConectionString
+      const dataset = meta.Datasets[0]
+      const featureClass = dataset.FeatureClasses[0]
+      const response = await fetch(window._CONFIG.VUE_DATA_SERVER_URL + '/stargis/rest/tasks/test/query', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          task: 'test',
+          synchronize: true,
+          inprocess: false,
+          param: {
+            subtask: 'query',
+            datasource: {
+              type: this.getDataBaseType(String(conn.DatasourceType)),
+              database: conn.Database,
+              instance: conn.Instance,
+              host: conn.Server,
+              port: parseInt(conn.Port),
+              user: conn.User,
+              pwd: conn.Pwd
+            },
+            dataset: dataset.DatasetName,
+            featureclass: featureClass.TableName,
+            where: '',
+            returnCountOnly: false,
+            returnGeometry: true,
+            spatialRel: '',
+            geometry: { rings: [ring] },
+            inSR: { EPSG: 4326 },
+            outSR: { EPSG: 4326 },
+            resultOffset: 0,
+            maxReturnCount: 50
+          }
+        })
+      }).then(res => res.json())
+      if (!response || response.vrcode !== 0) throw new Error((response && response.vrmsg) || '查询服务无响应')
+      return (response.result && response.result.features) || []
+    },
+
+    /**
+     * 画完（双击 / 右键）：所画图形的每条边当作一条道路（旧版对所画图形
+     * GetSegment 逐段取长度），长度取两顶点间的地面长度。
+     */
+    finishEstimateDraw () {
+      const drawer = this._estimateDrawer
+      const geojson = drawer ? drawer.getGeoJSON() : null
+      if (!geojson) return
+      this.stopEstimateDraw()
+      const Cesium = window.Cesium
+      const groundDistance = (a, b) => new Cesium.EllipsoidGeodesic(
+        Cesium.Cartographic.fromDegrees(a[0], a[1]),
+        Cesium.Cartographic.fromDegrees(b[0], b[1])
+      ).surfaceDistance
+      const ring = parsePolygons(geojson.geojson)[0] || []
+      this.renderEstimateDrawing(ring)
+      this.estimateRoads = roadsFromRing(ring, groundDistance)
+      this.locateEstimateDistrict(ring)
+    },
+
+    /**
+     * 画完的范围留在地图上直到重新绘制 / 退出（绘制引擎 stop 时会收走自己
+     * 绘制中的预览面）。样式同绘制中的预览面（drawPolygon.js：AQUA + 贴地，
+     * clampToS3M 是定制构建的扩展，让图形同时贴在 3D Tiles 上）。
+     */
+    renderEstimateDrawing (ring) {
+      const Cesium = window.Cesium
+      const viewer = window.viewer
+      if (!Cesium || !viewer || ring.length < 3) return
+      const positions = ring.map(point => Cesium.Cartesian3.fromDegrees(point[0], point[1], 0))
+      const drape = { clampToGround: true, clampToS3M: true }
+      this._estimateEntities = [
+        viewer.entities.add({
+          polygon: Object.assign({
+            hierarchy: new Cesium.PolygonHierarchy(positions),
+            material: Cesium.Color.AQUA.withAlpha(0.35),
+            perPositionHeight: false
+          }, drape)
+        }),
+        viewer.entities.add({
+          polyline: Object.assign({ positions: positions.concat([positions[0]]), width: 2, material: Cesium.Color.AQUA }, drape)
+        })
+      ]
+    },
+
+    clearEstimateDrawing () {
+      const viewer = window.viewer
+      if (viewer) (this._estimateEntities || []).forEach(entity => viewer.entities.remove(entity))
+      this._estimateEntities = null
     },
 
     /**
@@ -3055,11 +3198,122 @@ export default {
     color: var(--screen-text-mute, #4a7396);
   }
 
-  &__estimate-empty {
-    padding: 20px 4px;
+  // 配套估算：原生下拉 / 数字输入换成面板同款深底亮字，占满标签右侧
+  &__estimate-input {
+    flex: 1;
+    min-width: 0;
+    margin-left: 10px;
+    padding: 4px 8px;
     font-size: var(--screen-font-sm);
-    color: var(--screen-text-mute, #4a7396);
-    text-align: center;
+    color: #ffffff;
+    background: rgba(0, 50, 120, 0.65);
+    border: 1px solid rgba(0, 216, 255, 0.45);
+    border-radius: 0;
+    outline: none;
+
+    &:focus {
+      border-color: #00d8ff;
+    }
+
+    // 没识别出行政区划前不能填系数（不知道要存到哪个区）
+    &:disabled {
+      opacity: 0.5;
+    }
+
+    // 数字输入的上下微调钮是浅灰小方块，在深色面板上很突兀，去掉（系数直接键入）
+    &::-webkit-outer-spin-button,
+    &::-webkit-inner-spin-button {
+      margin: 0;
+      -webkit-appearance: none;
+    }
+
+    // 展开后的选项列表不继承深色底（Windows 下是白底），需单独指定
+    option {
+      color: #ffffff;
+      background: #062a55;
+    }
+  }
+
+  // 「绘制图形」「清除」并排
+  &__estimate-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 8px;
+  }
+
+  &__estimate-btn {
+    flex: 1;
+    min-width: 0;
+    padding: 7px 0;
+    font-size: var(--screen-font-sm);
+    color: #ffffff;
+    background: linear-gradient(180deg, rgba(0, 120, 220, 0.55), rgba(0, 50, 120, 0.65));
+    border: 1px solid rgba(0, 216, 255, 0.45);
+    cursor: pointer;
+
+    &:hover {
+      border-color: #00d8ff;
+      box-shadow: 0 0 8px rgba(0, 216, 255, 0.4);
+    }
+  }
+
+  // 系数右侧的「保存」：不占满，紧贴输入框
+  &__estimate-save {
+    flex: none;
+    margin-left: 8px;
+    padding: 4px 10px;
+    font-size: var(--screen-font-sm);
+    color: #ffffff;
+    background: linear-gradient(180deg, rgba(0, 120, 220, 0.55), rgba(0, 50, 120, 0.65));
+    border: 1px solid rgba(0, 216, 255, 0.45);
+    cursor: pointer;
+
+    &:hover {
+      border-color: #00d8ff;
+    }
+  }
+
+  &__estimate-btn:disabled,
+  &__estimate-save:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  // 识别状态 / 失败原因（如未配置行政区界）
+  &__estimate-message {
+    margin: 8px 2px 0;
+    font-size: var(--screen-font-sm);
+    color: rgb(243, 148, 81);
+  }
+
+  // 所画范围的各条边 = 道路列表：名称 / 长度 / 等级下拉
+  &__estimate-table {
+    width: 100%;
+    margin-top: 10px;
+    font-size: var(--screen-font-sm);
+    border-collapse: collapse;
+
+    th,
+    td {
+      padding: 4px 4px;
+      text-align: left;
+      white-space: nowrap;
+      border-bottom: 1px solid rgba(0, 216, 255, 0.2);
+    }
+
+    th {
+      font-weight: 500;
+      color: var(--screen-text-sub, #82c6ff);
+    }
+
+    td {
+      color: #ffffff;
+    }
+  }
+
+  &__estimate-table &__estimate-input {
+    width: 100%;
+    margin-left: 0;
   }
 
   // 激活中的标注功能：与工具卡片选中态同款的高亮

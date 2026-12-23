@@ -7,7 +7,7 @@ const compiler = require('vue-template-compiler')
 const root = path.resolve(__dirname, '../src/views/screen')
 function helpers (file, names) {
   const source = fs.readFileSync(path.join(root, file), 'utf8')
-    .replace(/^import .*$/gm, '').replace(/export (async )?function /g, '$1function ').replace('export default', 'const directive =')
+    .replace(/^import .*$/gm, '').replace(/^export const /gm, 'const ').replace(/export (async )?function /g, '$1function ').replace('export default', 'const directive =')
   return new Function(source + '\nreturn {' + names.join(',') + '}')()
 }
 const labels = helpers('analysis/labels.js', ['clearPluginLabels', 'normalizePipeProperties', 'readDepth'])
@@ -224,10 +224,12 @@ ipagination: { current: 2, total: 697, pageSize: 6 } }
     assert.strictEqual(scope.labelCus[0], failed)
   })
   await test('埋深属性兼容S3M数组、大小写、0、米单位和空值', () => {
-    assert.deepStrictEqual(labels.readDepth({ result: [{ name: 'QSMS', value: 0 }, { name: 'ZZMS', value: '2.35米' }] }), { start: 0, end: 2.35 })
-    assert.deepStrictEqual(labels.readDepth({ attributes: { qsms: '1.2m', zzms: '未知' } }), { start: 1.2, end: null })
-    assert.deepStrictEqual(labels.readDepth({ values: [{ name: 'QSMS', value: 0.8 }, { name: 'ZZMS', value: 1.3 }] }), { start: 0.8, end: 1.3 })
-    assert.deepStrictEqual(labels.readDepth({ QSMS: '', ZZMS: Infinity }), { start: null, end: null })
+    assert.deepStrictEqual(labels.readDepth({ result: [{ name: 'QSMS', value: 0 }, { name: 'ZZMS', value: '2.35米' }] }), { start: 0, end: 2.35, single: null })
+    assert.deepStrictEqual(labels.readDepth({ attributes: { qsms: '1.2m', zzms: '未知' } }), { start: 1.2, end: null, single: null })
+    assert.deepStrictEqual(labels.readDepth({ values: [{ name: 'QSMS', value: 0.8 }, { name: 'ZZMS', value: 1.3 }] }), { start: 0.8, end: 1.3, single: null })
+    assert.deepStrictEqual(labels.readDepth({ QSMS: '', ZZMS: Infinity }), { start: null, end: null, single: null })
+    // 管点表只有一个埋深字段（MS / 埋深）时由 single 带出，埋深标注据此退化成「埋深：X」
+    assert.deepStrictEqual(labels.readDepth({ MS: '3米' }), { start: null, end: null, single: 3 })
   })
   global.window = { Cesium: { JulianDate: { now: () => 1 } },
 viewer: { scene: {
@@ -244,9 +246,10 @@ camera: { pickEllipsoid: () => null } } }
   })
   await test('S3M异步读取属性，无顶点时合并标注避免重叠', async () => {
     window.viewer.scene.pick = () => undefined
+    // S3M 图层的 getAttributesById 返回 { values: [{ name, value }] }（与插件读法一致）
     window.viewer.scene.layers = { getSelectedLayer: () => ({ getSelection: () => ['7'],
 getAttributesById: async ids => {
-      assert.deepStrictEqual(ids, [7]); return { result: [{ name: 'QSMS', value: 1 }, { name: 'ZZMS', value: 2 }] }
+      assert.deepStrictEqual(ids, [7]); return { values: [{ name: 'QSMS', value: 1 }, { name: 'ZZMS', value: 2 }] }
     } }) }
     const vm = depthVm()
     await vm.handleDepthPick({})
@@ -259,7 +262,7 @@ getAttributesById: async ids => {
     const vm = depthVm()
     const pending = vm.handleDepthPick({})
     vm.activeLabelTool = ''
-    finish({ result: [{ name: 'QSMS', value: 9 }] })
+    finish({ values: [{ name: 'QSMS', value: 9 }] })
     await pending
     assert.strictEqual(vm.added.length, 0)
   })
